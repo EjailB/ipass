@@ -115,7 +115,7 @@ static kern_return_t rpc(mach_port_t srv, uint32_t op, const char *path,
         kr = KERN_FAILURE;
     else if (mach_msg(&rep->h.head, MACH_RCV_MSG, 0, sizeof *rep, rcv,
                       5000, MACH_PORT_NULL))
-        kr = KERN_TIMEOUT;
+        kr = MACH_RCV_TIMED_OUT;
     else {
         kr = rep->h.status;
         uint32_t n = rep->h.data_len;
