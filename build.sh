@@ -16,16 +16,19 @@ mkdir -p out
 echo "== loader (freestanding, __TEXT only) =="
 clang $CF -O2 -ffreestanding -fno-builtin -fno-stack-protector \
       -fno-jump-tables -c inmem_loader.c -o out/loader.o
-# chained fixups, not classic lazy binding: classic makes ld64 emit an
-# implicit undefined `dyld_stub_binder` (there is no dyld in the blob).
-# Only __TEXT is extracted, and chained-fixup data lives in __LINKEDIT,
-# so the blob shape is unchanged.
-clang $CF -nostdlib -Wl,-e,_jb_loader_entry -Wl,-fixup_chains \
-      -o out/loader.macho out/loader.o
-# the blob must be self-contained: any undefined symbol is a bug
-if nm -u out/loader.macho | grep -qv '^$'; then
-  echo "FATAL: loader has undefined symbols:"; nm -u out/loader.macho; exit 1
+# classic (non-chained) fixups, because the payload mirror relies on the
+# same interpretation; the blob itself carries no fixups. ld64 insists on
+# a dylib for its implicit lazy-bind helper `dyld_stub_binder`, which
+# cannot exist here, so allow exactly that undefined symbol and then gate
+# the result: any OTHER undefined symbol fails the build.
+clang $CF -nostdlib -Wl,-e,_jb_loader_entry -Wl,-no_fixup_chains \
+      -Wl,-undefined,dynamic_lookup -o out/loader.macho out/loader.o
+UNDEF=$(nm -u out/loader.macho | awk 'NF{print $NF}' | sort -u || true)
+BAD=$(printf '%s\n' "$UNDEF" | grep -v '^$' | grep -v '^_dyld_stub_binder$' || true)
+if [ -n "$BAD" ]; then
+  echo "FATAL: loader has unexpected undefined symbols:"; echo "$BAD"; exit 1
 fi
+echo "loader undefined symbols: ${UNDEF:-none} (allowed set: _dyld_stub_binder)"
 node gen_loader.js out/loader.macho out
 
 echo "== payload daemon =="
