@@ -1,0 +1,19 @@
+# build output
+out/
+*.ipa
+*.o
+*.macho
+loader.bin
+jb_loader_blob.S
+jb_loader_off.h
+
+# large local material: kernel dumps + external tooling (not needed to build)
+fw/
+tools/
+
+# OS junk
+.DS_Store
+Thumbs.db
+
+# source archive made for the web-upload path
+ezpezlemon-src.zip
