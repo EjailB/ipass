@@ -26,7 +26,7 @@ clang $CF -O2 -ffreestanding -fno-builtin -fno-stack-protector \
 clang $CF -nostartfiles -Wl,-e,_jb_loader_entry -Wl,-no_fixup_chains \
       -o out/loader.macho out/loader.o
 UNDEF=$(nm -u out/loader.macho | awk 'NF{print $NF}' | sort -u || true)
-BAD=$(printf '%s\n' "$UNDEF" | grep -v '^$' | grep -v '^_dyld_stub_binder$' || true)
+BAD=$(printf '%s\n' "$UNDEF" | grep -v '^$' | grep -vE '^_?dyld_stub_binder$' || true)
 if [ -n "$BAD" ]; then
   echo "FATAL: loader has unexpected undefined symbols:"; echo "$BAD"; exit 1
 fi
