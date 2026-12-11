@@ -17,12 +17,14 @@ echo "== loader (freestanding, __TEXT only) =="
 clang $CF -O2 -ffreestanding -fno-builtin -fno-stack-protector \
       -fno-jump-tables -c inmem_loader.c -o out/loader.o
 # classic (non-chained) fixups, because the payload mirror relies on the
-# same interpretation; the blob itself carries no fixups. ld64 insists on
-# a dylib for its implicit lazy-bind helper `dyld_stub_binder`, which
-# cannot exist here, so allow exactly that undefined symbol and then gate
-# the result: any OTHER undefined symbol fails the build.
-clang $CF -nostdlib -Wl,-e,_jb_loader_entry -Wl,-no_fixup_chains \
-      -Wl,-undefined,dynamic_lookup -o out/loader.macho out/loader.o
+# same interpretation; the blob itself carries no fixups. ld64 refuses a
+# dynamic iOS executable that does not link libSystem, and its implicit
+# lazy-bind helper `dyld_stub_binder` cannot be satisfied from inside the
+# executable. So link libSystem (-nostartfiles keeps crt1/_main out) and
+# extract only __TEXT: the loader never runs under dyld, our own thread
+# jumps into it, so the dylib dependency is dead metadata in the file.
+clang $CF -nostartfiles -Wl,-e,_jb_loader_entry -Wl,-no_fixup_chains \
+      -o out/loader.macho out/loader.o
 UNDEF=$(nm -u out/loader.macho | awk 'NF{print $NF}' | sort -u || true)
 BAD=$(printf '%s\n' "$UNDEF" | grep -v '^$' | grep -v '^_dyld_stub_binder$' || true)
 if [ -n "$BAD" ]; then
