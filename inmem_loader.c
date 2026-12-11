@@ -656,6 +656,7 @@ static uint64_t jb_loader_work(struct jb_args *a)
     volatile uint32_t *st = (volatile uint32_t *)(uintptr_t)a->status;
     if (st[0] != JB_MAGIC) for (;;) __asm__ volatile("yield");
     st[1] = JB_ST_MAP;
+    st[3] = 1;   // watchdog stage: parse
     __asm__ volatile("dmb ish" ::: "memory");
 
     struct l_ctx c;
@@ -667,17 +668,22 @@ static uint64_t jb_loader_work(struct jb_args *a)
     int rc = l_parse(&c);
     if (rc) l_fail(&c, rc, "hdr");
     c.self_base_rt = a->span + (c.base_vm - c.lo);
+    st[3] = 2;   // copy
     rc = l_copy(&c);
     if (rc) l_fail(&c, rc, "seg");
+    st[3] = 3;   // rebase
     rc = l_rebase(&c);
     if (rc) l_fail(&c, rc, "reb");
+    st[3] = 4;   // bind
     rc = l_bind_all(&c);
     if (rc) l_fail(&c, rc, "bind");
+    st[3] = 5;   // inits
     rc = l_inits(&c);
     if (rc) l_fail(&c, rc, "ini");
     if (!c.has_entry) l_fail(&c, -214, "main");
     uint64_t e = l_entry(&c);
     if (!e) l_fail(&c, -214, "ent");
+    st[3] = 6;   // jumping to payload entry
 
     __asm__ volatile("dmb ish" ::: "memory");
     return e;

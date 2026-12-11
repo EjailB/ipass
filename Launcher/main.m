@@ -28,6 +28,8 @@ extern void jb_ram_only_hint(thread_act_t victim, int self_mode);
 static UITextView *g_log;
 static volatile uint64_t g_park_task;
 static int g_ran;
+static char g_logf[1024];
+static pthread_mutex_t g_logmtx = PTHREAD_MUTEX_INITIALIZER;
 
 static void tlog(const char *fmt, ...)
 {
@@ -36,6 +38,18 @@ static void tlog(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
+    // persist: the screen dies with a crash, the file survives it
+    pthread_mutex_lock(&g_logmtx);
+    if (g_logf[0]) {
+        FILE *f = fopen(g_logf, "a");
+        if (f) {
+            fwrite(buf, 1, strlen(buf), f);
+            fflush(f);
+            fsync(fileno(f));
+            fclose(f);
+        }
+    }
+    pthread_mutex_unlock(&g_logmtx);
     NSString *s = [NSString stringWithUTF8String:buf];
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!g_log) return;
@@ -188,6 +202,25 @@ static void phase_chain(NSData *payload)
     }
 }
 
+static volatile int g_watch_stop;
+static void *watch_thread(void *arg)
+{
+    mach_vm_address_t st = (mach_vm_address_t)(uintptr_t)arg;
+    struct jb_status s;
+    uint32_t ls = 0xFFFFFFFFu, lg = 0xFFFFFFFFu;
+    while (!g_watch_stop) {
+        if (!jb_status_get(mach_task_self(), st, &s) &&
+            (s.state != ls || s.nodes != lg)) {
+            tlog("status=%u stage=0x%x err=%d\n",
+                 s.state, s.nodes, (int)(int32_t)s.error);
+            ls = s.state;
+            lg = s.nodes;
+        }
+        usleep(20000);
+    }
+    return NULL;
+}
+
 static void phase_selftest(NSData *payload)
 {
     pthread_t th;
@@ -205,21 +238,41 @@ static void phase_selftest(NSData *payload)
     tlog("ram_only(self): %d\n", rc);
     if (rc) return;
 
+    // where the hijacked thread is 100 ms later: entry with no status
+    // update means it never executed (or was killed on the first fetch)
+    usleep(100000);
+    {
+        arm_thread_state64_t vt;
+        mach_msg_type_number_t vn = ARM_THREAD_STATE64_COUNT;
+        if (!thread_get_state((thread_act_t)g_park_task, ARM_THREAD_STATE64,
+                              (thread_state_t)&vt, &vn))
+            tlog("victim pc=%llx sp=%llx x0=%llx\n",
+                 (unsigned long long)vt.__pc,
+                 (unsigned long long)vt.__sp,
+                 (unsigned long long)vt.__x[0]);
+    }
+
     struct jb_status s;
     memset(&s, 0, sizeof s);
+    g_watch_stop = 0;
+    pthread_t wt;
+    int watch = pthread_create(&wt, NULL, watch_thread,
+                               (void *)(uintptr_t)st) == 0;
     for (int i = 0; i < 500; i++) {
         usleep(10000);
         if (jb_status_get(mach_task_self(), st, &s)) continue;
-        if (s.state == JB_ST_READY) break;
-        if (s.state == JB_ST_DEAD) {
-            char why[201] = {0};
-            vm_size_t got = 0;
-            vm_read_overwrite(mach_task_self(), (vm_address_t)(st + 16), 200,
-                              (vm_address_t)why, &got);
-            why[200] = 0;
-            tlog("payload DEAD err=%d note=%s\n", (int)(int32_t)s.error, why);
-            return;
-        }
+        if (s.state == JB_ST_READY || s.state == JB_ST_DEAD) break;
+    }
+    g_watch_stop = 1;
+    if (watch) pthread_join(wt, NULL);
+    if (s.state == JB_ST_DEAD) {
+        char why[201] = {0};
+        vm_size_t got = 0;
+        vm_read_overwrite(mach_task_self(), (vm_address_t)(st + 16), 200,
+                          (vm_address_t)why, &got);
+        why[200] = 0;
+        tlog("payload DEAD err=%d note=%s\n", (int)(int32_t)s.error, why);
+        return;
     }
     if (s.state != JB_ST_READY) {
         // status is magic-checked, so a zero here means the loader thread
@@ -302,6 +355,20 @@ static UIWindow *g_win;
     didFinishLaunchingWithOptions:(NSDictionary *)opts
 {
     (void)opts;
+
+    // persistent breadcrumb: a crash kills the screen, not this file
+    NSString *doc = [NSSearchPathForDirectoriesInDomains(
+                        NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+    NSString *lf = [doc stringByAppendingPathComponent:@"run.log"];
+    strncpy(g_logf, [lf fileSystemRepresentation], sizeof g_logf - 1);
+    g_logf[sizeof g_logf - 1] = 0;
+    NSString *prev = [NSString stringWithContentsOfFile:lf
+                                               encoding:NSUTF8StringEncoding
+                                                  error:NULL];
+    if (prev.length > 4000)
+        prev = [prev substringFromIndex:prev.length - 4000];
+    [[NSFileManager defaultManager] removeItemAtPath:lf error:NULL];
+
     g_win = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     UIViewController *vc = [UIViewController new];
     vc.view.backgroundColor = [UIColor blackColor];
@@ -313,7 +380,10 @@ static UIWindow *g_win;
     g_log.textColor = [UIColor greenColor];
     g_log.font = [UIFont fontWithName:@"Menlo" size:11];
     g_log.editable = NO;
-    g_log.text = @"jb alpha\n";
+    NSMutableString *head = [NSMutableString stringWithString:@"jb alpha\n"];
+    if (prev.length)
+        [head appendFormat:@"PREV RUN:\n%@\n----\n", prev];
+    g_log.text = head;
     [vc.view addSubview:g_log];
 
     g_win.rootViewController = vc;
