@@ -1,0 +1,36 @@
+name: build-ipa
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    # macOS runner = real Xcode + iOS SDK + clang + ld64 + codesign.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Static checks (braces + symbols + forbidden calls)
+        run: |
+          node check_balance.js
+          node check_balance.js Launcher
+          node check_symbols.js
+          ! grep -nE 'NSLog|os_log|shm_open|MAP_SHARED|fopen|assert\(|system\(' \
+              jb_stage.c jb_root.c jb_cred.c jb_hygiene.c jb_main.c \
+              jb_uaf.c inmem_loader.c ramfsd.m
+
+      - name: Build IPA
+        run: bash build.sh
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: jb-alpha-ipa
+          path: out/app.ipa
+          if-no-files-found: error
