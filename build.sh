@@ -16,8 +16,16 @@ mkdir -p out
 echo "== loader (freestanding, __TEXT only) =="
 clang $CF -O2 -ffreestanding -fno-builtin -fno-stack-protector \
       -fno-jump-tables -c inmem_loader.c -o out/loader.o
-clang $CF -nostdlib -Wl,-e,_jb_loader_entry -Wl,-no_fixup_chains \
+# chained fixups, not classic lazy binding: classic makes ld64 emit an
+# implicit undefined `dyld_stub_binder` (there is no dyld in the blob).
+# Only __TEXT is extracted, and chained-fixup data lives in __LINKEDIT,
+# so the blob shape is unchanged.
+clang $CF -nostdlib -Wl,-e,_jb_loader_entry -Wl,-fixup_chains \
       -o out/loader.macho out/loader.o
+# the blob must be self-contained: any undefined symbol is a bug
+if nm -u out/loader.macho | grep -qv '^$'; then
+  echo "FATAL: loader has undefined symbols:"; nm -u out/loader.macho; exit 1
+fi
 node gen_loader.js out/loader.macho out
 
 echo "== payload daemon =="
