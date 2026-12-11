@@ -70,6 +70,16 @@ int memcmp(const void *a, const void *b, size_t n)
     return 0;
 }
 
+/* ld64 adds an implicit undefined reference to dyld_stub_binder whenever
+ * lazy binding is on (the default without chained fixups), even for an
+ * image with no stubs. There is no dyld here and l_stream() applies every
+ * bind by hand, so the symbol is defined but never called; this only lets
+ * the -nostdlib link close with -undefined error still enforced. */
+void dyld_stub_binder(void)
+{
+    for (;;) __asm__ volatile("yield");
+}
+
 /* ---- bounds-checked readers ---------------------------------------- */
 struct l_rd { const uint8_t *p, *end; int bad; };
 

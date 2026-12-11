@@ -13,6 +13,10 @@ const LIBC_MIRRORS = new Set([
   'memcpy', 'memset', 'memcmp', 'memmove', 'strlen', 'strcmp', 'strncmp',
 ]);
 
+// toolchain symbols: defined by the freestanding loader because ld64
+// references them implicitly (no dyld in the host-side blob).
+const TOOLCHAIN_SYMBOLS = new Set(['dyld_stub_binder']);
+
 // strip attributes so `__attribute__((naked, noreturn)) void f(void)` is
 // still recognised as a definition of f.
 function norm(s) {
@@ -63,7 +67,7 @@ for (const name of [...declared].sort()) {
 }
 // defined non-static but never declared in header nor extern anywhere
 for (const [name, f] of [...defined].sort()) {
-  if (LIBC_MIRRORS.has(name)) continue;
+  if (LIBC_MIRRORS.has(name) || TOOLCHAIN_SYMBOLS.has(name)) continue;
   if (!declared.has(name) && !externDecl.has(name) && !statics.has(name)) {
     bad++;
     console.log(`FAIL defined-not-declared: ${name} (${f})`);
