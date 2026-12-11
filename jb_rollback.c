@@ -12,7 +12,6 @@
 //
 // Zero flash writes by construction: everything undone here was RAM.
 #include <mach/mach.h>
-#include <mach/mach_vm.h>
 #include <mach/thread_status.h>
 #include <string.h>
 #include "jb_proto.h"
@@ -62,7 +61,8 @@ int jb_rollback(void)
 
     // 2. region — every byte of the injection disappears
     if (g_snap.region && g_snap.len)
-        mach_vm_deallocate(g_snap.host, g_snap.region, g_snap.len);
+        vm_deallocate(g_snap.host, (vm_address_t)g_snap.region,
+                      (vm_size_t)g_snap.len);
 
     // 3. resume last: until here the host could not observe anything
     task_resume(g_snap.host);

@@ -15,7 +15,6 @@
 #import <UIKit/UIKit.h>
 #import <pthread.h>
 #import <dispatch/dispatch.h>
-#include <mach/mach_vm.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -176,9 +175,9 @@ static void phase_chain(NSData *payload)
         }
         if (s.state == JB_ST_DEAD) {
             char why[201] = {0};
-            mach_vm_size_t got = 0;
-            mach_vm_read_overwrite(host, st + 16, 200,
-                                   (mach_vm_address_t)(uintptr_t)why, &got);
+            vm_size_t got = 0;
+            vm_read_overwrite(host, (vm_address_t)(st + 16), 200,
+                              (vm_address_t)(uintptr_t)why, &got);
             why[200] = 0;
             tlog("payload DEAD err=%d note=%s\n", (int)(int32_t)s.error, why);
             return;
@@ -226,9 +225,10 @@ static void phase_selftest(NSData *payload)
         // usable (a send right for it already exists here). This keeps
         // the alpha working even if slot 6 is refused on a given build.
         uint32_t nm = 0;
-        mach_vm_size_t got = 0;
-        if (!mach_vm_read_overwrite(mach_task_self(), st + JB_SRV_OFF,
-                                    sizeof nm, (mach_vm_address_t)&nm, &got)
+        vm_size_t got = 0;
+        if (!vm_read_overwrite(mach_task_self(),
+                               (vm_address_t)(st + JB_SRV_OFF),
+                               sizeof nm, (vm_address_t)&nm, &got)
             && got == sizeof nm && nm) {
             srv = (mach_port_t)nm;
             tlog("special port %d refused (%d); using published name %u\n",

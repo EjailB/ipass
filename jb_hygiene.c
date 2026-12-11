@@ -42,6 +42,8 @@ void jb_free(void *p, size_t n)
 // magic is the proof it is ours: a stale or zeroed page can never be
 // mistaken for a handshake. Every set is read back and compared —
 // a write that did not land is a failed handshake, not "probably fine".
+// iOS has no mach_vm.h: the vm_* family is the 64-bit-safe interface there
+// (vm_address_t/vm_size_t are 64-bit on arm64), so these are the calls.
 int jb_status_set(task_t host, mach_vm_address_t status,
                   uint32_t state, uint32_t error, uint32_t nodes)
 {
@@ -52,14 +54,14 @@ int jb_status_set(task_t host, mach_vm_address_t status,
         .error  = error,
         .nodes  = nodes,
     };
-    if (mach_vm_write(host, status, (vm_offset_t)&s,
-                      (mach_msg_type_number_t)sizeof s))
+    if (vm_write(host, (vm_address_t)status, (vm_offset_t)&s,
+                 (mach_msg_type_number_t)sizeof s))
         return -2;
 
     struct jb_status back;
-    mach_vm_size_t got = 0;
-    if (mach_vm_read_overwrite(host, status, sizeof back,
-                               (mach_vm_address_t)&back, &got) ||
+    vm_size_t got = 0;
+    if (vm_read_overwrite(host, (vm_address_t)status, sizeof back,
+                          (vm_address_t)&back, &got) ||
         got != sizeof back)
         return -3;
     if (memcmp(&back, &s, sizeof s) != 0) return -4;
@@ -71,9 +73,9 @@ int jb_status_get(task_t host, mach_vm_address_t status,
 {
     if (!host || !status || !out) return -1;
     struct jb_status s;
-    mach_vm_size_t got = 0;
-    if (mach_vm_read_overwrite(host, status, sizeof s,
-                               (mach_vm_address_t)&s, &got) ||
+    vm_size_t got = 0;
+    if (vm_read_overwrite(host, (vm_address_t)status, sizeof s,
+                          (vm_address_t)&s, &got) ||
         got != sizeof s)
         return -2;
     if (s.magic != JB_MAGIC) return -3;   // not ours: stale or zeroed

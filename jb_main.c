@@ -12,7 +12,6 @@
 // Every failure AFTER jb_hijack_arm() goes through jb_rollback():
 // thread state byte-for-byte back, region freed, host resumes clean.
 #include <mach/mach.h>
-#include <mach/mach_vm.h>
 #include <mach/task_info.h>     // task_dyld_info_data_t (host's dyld list)
 #include <mach/thread_status.h>
 #include <string.h>
@@ -127,14 +126,14 @@ static int pick_victim(task_t host, thread_act_t *out)
         if (!st.__pc) continue;
         if (!fallback) fallback = list[i];
 
-        mach_vm_address_t addr = st.__pc;
-        mach_vm_size_t sz = 0;
+        vm_address_t addr = (vm_address_t)st.__pc;
+        vm_size_t sz = 0;
         natural_t depth = 0;
         vm_region_submap_info_data_64_t ri;
         mach_msg_type_number_t ric = VM_REGION_SUBMAP_INFO_COUNT_64;
-        kern_return_t kr = mach_vm_region_recurse(host, &addr, &sz, &depth,
-                                                  (vm_region_recurse_info_t)&ri,
-                                                  &ric);
+        kern_return_t kr = vm_region_recurse_64(host, &addr, &sz, &depth,
+                                                (vm_region_recurse_info_t)&ri,
+                                                &ric);
         if (kr == KERN_SUCCESS &&
             (ri.protection & VM_PROT_EXECUTE) &&
             ri.share_mode == SM_SHARED) {
@@ -174,7 +173,7 @@ int jb_ram_only(task_t host, const void *payload, size_t payload_len,
     task_dyld_info_data_t tdi;
     mach_msg_type_number_t tdc = TASK_DYLD_INFO_COUNT;
     if (task_info(host, TASK_DYLD_INFO, (task_info_t)&tdi, &tdc) !=
-            KERN_SUCCESS || !tdi.dyld_all_image_infos)
+            KERN_SUCCESS || !tdi.all_image_info_addr)
         return -16;
 
     // region layout — every boundary page-aligned so no straddling page
@@ -189,24 +188,24 @@ int jb_ram_only(task_t host, const void *payload, size_t payload_len,
     const uint64_t span_at    = pg_up(stack_at + JB_STACK_LEN);
     const uint64_t total      = span_at + span_len;
 
-    mach_vm_address_t region = 0;
-    if (mach_vm_allocate(host, &region, (mach_vm_size_t)total,
-                         VM_FLAGS_ANYWHERE))
+    // iOS has no mach_vm.h: vm_* is the 64-bit-safe interface on arm64.
+    vm_address_t region = 0;
+    if (vm_allocate(host, &region, (vm_size_t)total, VM_FLAGS_ANYWHERE))
         return -10;
 
     // pre-arm failures: free the region ourselves, no rollback needed
 #define PREFAIL(code) do { \
-        mach_vm_deallocate(host, region, (mach_vm_size_t)total); \
+        vm_deallocate(host, region, (vm_size_t)total); \
         return (code); \
     } while (0)
 
-    if (mach_vm_write(host, region + loader_at,
-                      (vm_offset_t)jb_loader_blob,
-                      (mach_msg_type_number_t)jb_loader_blob_size))
+    if (vm_write(host, (vm_address_t)(region + loader_at),
+                 (vm_offset_t)jb_loader_blob,
+                 (mach_msg_type_number_t)jb_loader_blob_size))
         PREFAIL(-11);
-    if (mach_vm_write(host, region + payload_at,
-                      (vm_offset_t)payload,
-                      (mach_msg_type_number_t)payload_len))
+    if (vm_write(host, (vm_address_t)(region + payload_at),
+                 (vm_offset_t)payload,
+                 (mach_msg_type_number_t)payload_len))
         PREFAIL(-12);
 
     struct jb_args a = {
@@ -215,22 +214,22 @@ int jb_ram_only(task_t host, const void *payload, size_t payload_len,
         .status      = region + st_at,
         .span        = region + span_at,
         .span_len    = (mach_vm_size_t)span_len,
-        .dyld_info   = tdi.dyld_all_image_infos,
+        .dyld_info   = tdi.all_image_info_addr,
         .tar         = payload_len > macho_len
                        ? region + payload_at + macho_len : 0,
         .tar_len     = payload_len > macho_len
                        ? payload_len - macho_len : 0,
         .srv_out     = region + st_at + JB_SRV_OFF,
     };
-    if (mach_vm_write(host, region + args_at,
-                      (vm_offset_t)&a, (mach_msg_type_number_t)sizeof a))
+    if (vm_write(host, (vm_address_t)(region + args_at),
+                 (vm_offset_t)&a, (mach_msg_type_number_t)sizeof a))
         PREFAIL(-13);
 
     // magic proves the page is ours: a stale or zeroed page can never
     // be mistaken for a handshake by the app's poller
     struct jb_status st = { .magic = JB_MAGIC, .state = JB_ST_EMPTY };
-    if (mach_vm_write(host, region + st_at,
-                      (vm_offset_t)&st, (mach_msg_type_number_t)sizeof st))
+    if (vm_write(host, (vm_address_t)(region + st_at),
+                 (vm_offset_t)&st, (mach_msg_type_number_t)sizeof st))
         PREFAIL(-14);
 
     // one protect for the whole allocation: the loader must EXECUTE
@@ -239,8 +238,8 @@ int jb_ram_only(task_t host, const void *payload, size_t payload_len,
     // clean PRE-arm exit — this call is the probe for "does iOS 26
     // allow RWX on a tfp-owned task's anonymous memory", and the
     // answer must never be discovered by crashing backboardd.
-    if (mach_vm_protect(host, region, (mach_vm_size_t)total, 0,
-                        VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE))
+    if (vm_protect(host, region, (vm_size_t)total, 0,
+                   VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE))
         PREFAIL(-15);
 
     // from here on: hijack armed, every exit is jb_rollback()
@@ -273,8 +272,8 @@ int jb_ram_only(task_t host, const void *payload, size_t payload_len,
     const uint64_t entry = region + jb_loader_entry_off;
     {
         uint64_t args_word = region + args_at;
-        if (mach_vm_write(host, sp, (vm_offset_t)&args_word,
-                          (mach_msg_type_number_t)sizeof args_word)) {
+        if (vm_write(host, (vm_address_t)sp, (vm_offset_t)&args_word,
+                     (mach_msg_type_number_t)sizeof args_word)) {
             jb_rollback(); return -23;
         }
     }
