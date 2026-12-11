@@ -15,6 +15,7 @@
 #import <UIKit/UIKit.h>
 #import <pthread.h>
 #import <dispatch/dispatch.h>
+#include <mach/thread_status.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,7 +45,9 @@ static void tlog(const char *fmt, ...)
 }
 
 /* sacrificial thread: parked in mach_msg so it is a valid hijack victim
- * (SM_SHARED pc) without touching the UI thread. */
+ * (SM_SHARED pc) without touching the UI thread. The receive MUST have a
+ * timeout: a thread blocked in an infinite mach_msg wait cannot be moved
+ * by thread_set_state, because it never returns from the kernel trap. */
 static void *park_thread(void *arg)
 {
     (void)arg;
@@ -56,7 +59,7 @@ static void *park_thread(void *arg)
     struct { mach_msg_header_t h; } m;
     for (;;)
         mach_msg(&m.h, MACH_RCV_MSG, 0, sizeof m, p,
-                 MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+                 100, MACH_PORT_NULL);   // 100 ms, then loop
     return NULL;
 }
 
@@ -209,12 +212,30 @@ static void phase_selftest(NSData *payload)
         if (jb_status_get(mach_task_self(), st, &s)) continue;
         if (s.state == JB_ST_READY) break;
         if (s.state == JB_ST_DEAD) {
-            tlog("payload DEAD err=%d note=%s\n",
-                 (int)(int32_t)s.error, (const char *)(uintptr_t)(st + 16));
+            char why[201] = {0};
+            vm_size_t got = 0;
+            vm_read_overwrite(mach_task_self(), (vm_address_t)(st + 16), 200,
+                              (vm_address_t)why, &got);
+            why[200] = 0;
+            tlog("payload DEAD err=%d note=%s\n", (int)(int32_t)s.error, why);
             return;
         }
     }
-    if (s.state != JB_ST_READY) { tlog("payload timeout (state=%u)\n", s.state); return; }
+    if (s.state != JB_ST_READY) {
+        // status is magic-checked, so a zero here means the loader thread
+        // never ran at all (or the page was never ours).
+        tlog("payload timeout: magic=%08x state=%u err=%d nodes=%u\n",
+             s.magic, s.state, (int)(int32_t)s.error, s.nodes);
+        arm_thread_state64_t vt;
+        mach_msg_type_number_t vn = ARM_THREAD_STATE64_COUNT;
+        if (!thread_get_state((thread_act_t)g_park_task, ARM_THREAD_STATE64,
+                              (thread_state_t)&vt, &vn))
+            tlog("victim pc=%llx sp=%llx x0=%llx\n",
+                 (unsigned long long)vt.__pc,
+                 (unsigned long long)vt.__sp,
+                 (unsigned long long)vt.__x[0]);
+        return;
+    }
     tlog("payload READY nodes=%u\n", s.nodes);
 
     mach_port_t srv = MACH_PORT_NULL;

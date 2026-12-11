@@ -256,7 +256,12 @@ int jb_ram_only(task_t host, const void *payload, size_t payload_len,
     int rc = 0;
     if (hint) victim = hint; else rc = pick_victim(host, &victim);
     if (rc) { if (!self) task_resume(host); PREFAIL(rc); }
-    if (self) thread_suspend(victim);
+    if (self) {
+        thread_suspend(victim);
+        // a thread parked in mach_msg is not stopped until it leaves the
+        // kernel wait; abort the wait so it becomes state we can replace
+        thread_abort_safely(victim);
+    }
 
     jb_hijack_arm(host, victim, region, (mach_vm_size_t)total);
 
