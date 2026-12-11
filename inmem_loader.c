@@ -21,9 +21,17 @@
 //     extracted blob).
 #include <stdint.h>
 #include <stddef.h>
-#include <mach-o/loader.h>   // MH_MAGIC_64, LC_*, segment/section structs
-#include <mach-o/dyld.h>     // dyld_all_image_infos, dyld_image_info
+#include <mach-o/loader.h>      // MH_MAGIC_64, LC_*, segment/section structs
+#include <mach-o/dyld_images.h> // dyld_all_image_infos + dyld_image_info
 #include "jb_proto.h"
+
+/* Darwin's <string.h> (pulled in by the mach headers) defines fortify
+ * macros with these exact names. Undef them: otherwise `memcpy(...)` is
+ * rewritten to __builtin___memcpy_chk (a libSystem symbol that cannot
+ * exist here) and the definition below expands into garbage. */
+#undef memcpy
+#undef memset
+#undef memcmp
 
 #define JB_MAX_CMDS   512u
 #define JB_MAX_SEGS   64u
