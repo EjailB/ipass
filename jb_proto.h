@@ -266,6 +266,18 @@ int jb_root_cred(struct jb_ctx *c);   // A: six 501 dwords -> 0
 int jb_root_swap(struct jb_ctx *c);   // B: init's signed p_ucred, verbatim
 int jb_root_flags(struct jb_ctx *c);  // C: integer AMFI/proc flags (FILL)
 
+struct jb_aks_info {
+    uint32_t resolve_ok;   // IOConnectCallMethod resolvable
+    uint32_t capture_done; // interpose saw a nonzero ACM handle
+    uint32_t conn;
+    uint32_t probe_kr;     // last probe kern_return
+    uint32_t outsz;        // last probe output size
+    uint32_t kptrs;        // kernel pointers seen (all selectors)
+    uint64_t slide;        // KASLR slide if computed, else 0
+    char     handle_hex[40];
+};
+int jb_aks_probe(struct jb_aks_info *info);
+
 // ---- hygiene (jb_hygiene.c) -----------------------------------------
 int  jb_status_set(task_t host, mach_vm_address_t status,
                    uint32_t state, uint32_t error, uint32_t nodes);

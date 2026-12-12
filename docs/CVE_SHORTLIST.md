@@ -233,3 +233,31 @@ the send, `sent via descriptor|receipt` after it, and both transport
 codes if neither is accepted. The `ptype` bits also prove whether the
 published server name carries a send right at all.
 
+v10 added a mach_msg self-test, a bounded RPC that cannot silently eat
+the log, and per-reply daemon counters. It broke the silence:
+
+```
+mach selftest: send=0 recv=268451844    = MACH_RCV_TOO_LARGE (0x10004004)
+daemon served=1 reply_kr=10000008       = MACH_SEND_MSG_TOO_SMALL (0x10000008)
+```
+
+The daemon was fine all along: it got the request (`served=1`) and
+answered. The reply was dropped because `mach_msg_trap_send()` (xnu
+`osfmk/ipc/mach_msg.c`) rejects send sizes that are not 4-aligned:
+`(send_msg_size & 3) -> MACH_SEND_MSG_TOO_SMALL`. The LISTDIR reply was
+`sizeof(struct jb_rep_hdr) + strlen("hello.txt\netc/passwd\n")` =
+48 + 21 = **69 bytes** — not a multiple of 4. The client waited on the
+receive forever.
+
+The selftest's `MACH_RCV_TOO_LARGE` was a bug in the selftest itself:
+its receive buffer was 28 bytes, smaller than message + trailer, and the
+kernel requires room for the trailer on top of the message.
+
+v11 fixes all three sites:
+
+- `ramfsd.m reply()`: `msgh_size = (sizeof *h + n + 3) & ~3` — every
+  reply is 4-aligned (the tail is just unused bytes).
+- `Launcher rpc()` receive buffer: `sizeof(struct jb_rep_hdr) + 4096 +
+  JB_MSG_TRAILER (0x80)`.
+- `phase_mach_selftest`: receive struct carries `JB_MSG_TRAILER` padding.
+
