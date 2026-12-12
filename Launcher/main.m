@@ -150,7 +150,8 @@ static kern_return_t rpc(mach_port_t srv, uint32_t op, const char *path,
         return KERN_FAILURE;
 
     union { mach_msg_header_t h; uint8_t raw[2048]; } *req = calloc(1, sizeof *req);
-    union { struct jb_rep_hdr h; uint8_t raw[sizeof(struct jb_rep_hdr) + 4096]; } *rep
+    union { struct jb_rep_hdr h;
+            uint8_t raw[sizeof(struct jb_rep_hdr) + 4096 + JB_MSG_TRAILER]; } *rep
         = calloc(1, sizeof *rep);
     if (!req || !rep) {
         free(req); free(rep);
@@ -223,8 +224,10 @@ static void phase_mach_selftest(void)
         return;
     }
 
-    struct { mach_msg_header_t h; uint32_t magic; } m, r;
+    struct { mach_msg_header_t h; uint32_t magic; } m;
+    struct { mach_msg_header_t h; uint32_t magic; uint8_t pad[JB_MSG_TRAILER]; } r;
     memset(&m, 0, sizeof m);
+    memset(&r, 0, sizeof r);
     m.h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
     m.h.msgh_remote_port = p;
     m.h.msgh_local_port = MACH_PORT_NULL;
@@ -235,9 +238,10 @@ static void phase_mach_selftest(void)
     kern_return_t s = mach_msg(&m.h, MACH_SEND_MSG, m.h.msgh_size, 0,
                                MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE,
                                MACH_PORT_NULL);
-    memset(&r, 0, sizeof r);
     kern_return_t g = mach_msg(&r.h, MACH_RCV_MSG, 0, sizeof r, p, 1000,
                                MACH_PORT_NULL);
+    // rcv size must exceed msg + trailer or the kernel answers
+    // MACH_RCV_TOO_LARGE even though the message is waiting.
     tlog("mach selftest: send=%d recv=%d magic=%x id=%x\n",
          (int)s, (int)g, r.magic, (unsigned)r.h.msgh_id);
 

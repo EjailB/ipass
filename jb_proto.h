@@ -86,6 +86,12 @@ struct jb_rep_hdr {
     uint32_t data_len;
 };
 
+// Receive buffers must leave room for the mach_msg trailer on top of the
+// largest message: the kernel writes trailer past the message and a
+// buffer sized exactly to the message returns MACH_RCV_TOO_LARGE.
+// mach_msg_max_trailer_t is 0x44 on arm64; 0x80 covers it with margin.
+#define JB_MSG_TRAILER 0x80u
+
 // chain state carried between jb_stage_kernel() and the rest — lives
 // here (not in main.m) because jb_stage.c, jb_main.c and the app all
 // touch it and a local copy would drift.

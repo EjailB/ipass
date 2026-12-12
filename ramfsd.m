@@ -105,7 +105,13 @@ static void reply(kern_return_t status, uint64_t total, const void *data,
     h->total = total;
     h->data_len = n;
     if (n && data && data != dst) memcpy(dst, data, n);
-    h->head.msgh_size = (mach_msg_size_t)(sizeof *h + n);
+    h->head.msgh_size = (mach_msg_size_t)((sizeof *h + n + 3u) & ~3u);
+    // mach_msg_trap_send() rejects send sizes that are not 4-aligned
+    // (mach_msg.c: (send_msg_size & 3) -> MACH_SEND_MSG_TOO_SMALL). The
+    // LISTDIR reply was sizeof *h + 21 = 69 bytes, so the kernel dropped
+    // the reply while the client kept waiting: reply_kr=10000008 with
+    // served=1. Pad to 4 now. The buffer is sized for the max inline
+    // case, padding is just unused tail.
     mach_msg_return_t mr = mach_msg(&h->head, MACH_SEND_MSG, h->head.msgh_size,
                                     0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE,
                                     MACH_PORT_NULL);
