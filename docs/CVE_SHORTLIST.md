@@ -225,3 +225,11 @@ reply port in `msgh_local_port`; the server replies to
 The descriptor form stays as a fallback, now with
 `type = MACH_MSG_PORT_DESCRIPTOR`, and the daemon accepts both.
 
+The v8 run ended immediately after `daemon state=3 nodes=2 err=0`, before
+any `rpc` line, so the failure is inside the first call and is not a
+daemon problem. v9 therefore makes the (now correct) descriptor path
+primary and logs the call step by step: `rpc op=N srv=X ptype=Y` before
+the send, `sent via descriptor|receipt` after it, and both transport
+codes if neither is accepted. The `ptype` bits also prove whether the
+published server name carries a send right at all.
+
