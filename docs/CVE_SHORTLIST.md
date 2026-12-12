@@ -301,3 +301,12 @@ handle and the green light to run the `declared_length=0x800` selector
 sweep. `capture=0` means the SE path went through `ctkd`/XPC (as the
 26.6 PoC warns) — the gate stays honest, no bogus selectors fired.
 
+v13 on device: `capture=0` (SE sign went to `ctkd`/XPC, the interpose
+saw nothing) and AKS `open=0` from the sandbox. So v13 adds the PoC's
+own fallback — the **read-only zero-handle sweep**: open AppleKeyStore
+directly (IOServiceMatching/IOServiceOpen via dlsym), replay selectors
+1..163 with an all-zero ACM handle and `declared_length=0x800`, scan the
+output for `0xfffffff0xxxxxxxx` pointers. Pure read; worst case every
+selector rejects the zero handle. Log lines now include `se_key` and
+`first_sel`.
+

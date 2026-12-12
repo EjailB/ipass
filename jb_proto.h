@@ -273,8 +273,15 @@ struct jb_aks_info {
     uint32_t conn;
     uint32_t probe_kr;     // last probe kern_return
     uint32_t outsz;        // last probe output size
+    uint32_t outsz_max;    // largest output size seen in the sweep
     uint32_t kptrs;        // kernel pointers seen (all selectors)
     uint32_t first_sel;    // first selector that leaked
+    uint32_t kr_ok;        // sweep: selectors answered KERN_SUCCESS
+    uint32_t kr_iokit;     // sweep: selectors answered 0xe00002xx
+    uint32_t kr_fail;      // sweep: selectors answered KERN_FAILURE
+    uint32_t kr_other;     // sweep: selectors answered anything else
+    uint32_t kr_last;      // sweep: last selector's code
+    uint32_t sel_changed;  // sweep: selectors that touched the output
     uint64_t slide;        // KASLR slide if computed, else 0
     char     handle_hex[40];
 };

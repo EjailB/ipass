@@ -549,9 +549,14 @@ static void phase_aks(NSData *payload)
     tlog("aks: rc=%d resolve=%u se_key=%u capture=%u conn=%x handle=%s\n",
          rc, (unsigned)ai.resolve_ok, (unsigned)ai.se_key_ok,
          (unsigned)ai.capture_done, (unsigned)ai.conn, ai.handle_hex);
-    tlog("aks: first_sel=%u kptrs=%u outsz=%u probe_kr=%x slide=%llx\n",
+    tlog("aks: first_sel=%u kptrs=%u outsz=%u outsz_max=%u "
+         "sel_changed=%u probe_kr=%x slide=%llx\n",
          (unsigned)ai.first_sel, (unsigned)ai.kptrs, (unsigned)ai.outsz,
+         (unsigned)ai.outsz_max, (unsigned)ai.sel_changed,
          (unsigned)ai.probe_kr, (unsigned long long)ai.slide);
+    tlog("aks: kr ok=%u iokit=%u fail=%u other=%u last=%x\n",
+         (unsigned)ai.kr_ok, (unsigned)ai.kr_iokit, (unsigned)ai.kr_fail,
+         (unsigned)ai.kr_other, (unsigned)ai.kr_last);
 }
 
 static void run_all(void)
