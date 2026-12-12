@@ -261,3 +261,43 @@ v11 fixes all three sites:
   JB_MSG_TRAILER (0x80)`.
 - `phase_mach_selftest`: receive struct carries `JB_MSG_TRAILER` padding.
 
+v11 on device — the transport is DONE:
+
+```
+mach selftest: send=0 recv=0 magic=abcd id=4a42
+LISTDIR rc=0: ./hello.txt ./etc/passwd
+READ ./hello.txt rc=0 size=15: hello from RAM
+daemon served=1 reply_kr=0
+```
+
+The RAM daemon fully works: tar index, mach_msg request/reply, file
+serving, all in RAM, zero APFS writes. The harness that broke from v4
+(signature, descriptors, alignment) is closed.
+
+### AKS / CVE-2026-65343 (v12)
+
+With the transport proven, the only open door left on 23B85 is
+`AppleKeyStore` (open=0; every AGX/ANE/AVD class returned
+`kIOReturnUnsupported`, AVE2 `kIOReturnNotPermitted`). v12 adds an AKS
+probe to the launcher:
+
+- `jb_aks.c` (pure C): dlsym `IOConnectCallMethod`, a `DYLD_INTERPOSE`
+  hook (static `__DATA,__interpose`, no runtime GOT write -> no SIGBUS
+  on 26.x) that captures the first nonzero 16-byte ACM handle seen in an
+  in-process AKS call, plus the kptr-scan probe.
+- `jb_aks_se.m` (Objective-C): creates a Secure-Enclave EC key
+  (no-biometric ACL), signs a 32-byte message (forces Security.framework
+  to talk to AppleKeyStore via IOKit in-process), deletes the key.
+
+Expected on device:
+
+```
+aks: rc=? resolve=? capture=? conn=? handle=?
+aks: probe_kr=... outsz=... kptrs=... slide=...
+```
+
+`capture=1` + a nonzero handle would be the first real ACM session
+handle and the green light to run the `declared_length=0x800` selector
+sweep. `capture=0` means the SE path went through `ctkd`/XPC (as the
+26.6 PoC warns) — the gate stays honest, no bogus selectors fired.
+

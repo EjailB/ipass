@@ -546,12 +546,12 @@ static void phase_aks(NSData *payload)
     (void)payload;
     struct jb_aks_info ai;
     int rc = jb_aks_probe(&ai);
-    tlog("aks: rc=%d resolve=%u capture=%u conn=%x handle=%s\n",
-         rc, (unsigned)ai.resolve_ok, (unsigned)ai.capture_done,
-         (unsigned)ai.conn, ai.handle_hex);
-    tlog("aks: probe_kr=%x outsz=%u kptrs=%u slide=%llx\n",
-         (unsigned)ai.probe_kr, (unsigned)ai.outsz, (unsigned)ai.kptrs,
-         (unsigned long long)ai.slide);
+    tlog("aks: rc=%d resolve=%u se_key=%u capture=%u conn=%x handle=%s\n",
+         rc, (unsigned)ai.resolve_ok, (unsigned)ai.se_key_ok,
+         (unsigned)ai.capture_done, (unsigned)ai.conn, ai.handle_hex);
+    tlog("aks: first_sel=%u kptrs=%u outsz=%u probe_kr=%x slide=%llx\n",
+         (unsigned)ai.first_sel, (unsigned)ai.kptrs, (unsigned)ai.outsz,
+         (unsigned)ai.probe_kr, (unsigned long long)ai.slide);
 }
 
 static void run_all(void)

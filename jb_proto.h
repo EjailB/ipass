@@ -268,11 +268,13 @@ int jb_root_flags(struct jb_ctx *c);  // C: integer AMFI/proc flags (FILL)
 
 struct jb_aks_info {
     uint32_t resolve_ok;   // IOConnectCallMethod resolvable
+    uint32_t se_key_ok;    // SE key created and signed
     uint32_t capture_done; // interpose saw a nonzero ACM handle
     uint32_t conn;
     uint32_t probe_kr;     // last probe kern_return
     uint32_t outsz;        // last probe output size
     uint32_t kptrs;        // kernel pointers seen (all selectors)
+    uint32_t first_sel;    // first selector that leaked
     uint64_t slide;        // KASLR slide if computed, else 0
     char     handle_hex[40];
 };
