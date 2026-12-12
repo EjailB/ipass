@@ -179,7 +179,7 @@ int jb_ave2_probe(struct jb_ave2_info *info)
 
     CFMutableDictionaryRef match = IOServiceMatching("AppleAVE2Driver");
     if (!match) return -2;
-    io_service_t svc = IOServiceGetMatchingService(kIOMasterPortDefault, match);
+    io_service_t svc = IOServiceGetMatchingService(MACH_PORT_NULL, match);
     if (!svc) return -3;
     info->service_found = 1;
     (void)ave2_read_version(svc, info->version, sizeof info->version);
