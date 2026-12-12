@@ -140,6 +140,14 @@ void jb_ram_only_hint(thread_act_t victim, int self_mode);
 // LC_MAIN entry in x0 and branches with x0 = args).
 void jb_loader_entry(void);    // naked; entry ABI: args word at [sp]
 void jb_payload_start(void);   // payload entry (ramfsd.m), same ABI
+// Direct (in-process) daemon entry: used by the alpha self-test, which
+// links ramfsd.m into the launcher instead of executing it from RWX
+// memory. Never returns (serve loop).
+void jb_payload_work(struct jb_args *args);
+// LC_SEGMENT-derived length of the thin Mach-O inside payload.bin (0 on
+// parse failure). Exposed so the self-test can find the appended tar
+// without duplicating jb_main's parser.
+uint64_t jb_payload_macho_len(const void *payload, size_t len);
 
 // ---- UAF layer (jb_uaf.c) — CVE-2026-86916 --------------------------
 // FILL: the trigger itself. No public PoC exists (the burrejak22 repo is

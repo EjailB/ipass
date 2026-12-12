@@ -50,9 +50,13 @@ tar --format=ustar -cf out/payload.tar -C out/rootfs .
 cat out/payload.macho out/payload.tar > out/payload_full.bin
 
 echo "== launcher app (arm64 ONLY) =="
+# ramfsd.m is linked into the app as well: the alpha self-test calls
+# jb_payload_work() directly (signed code) instead of executing the
+# loader blob from RWX memory. Same daemon, same protocol, no hijack.
 clang $CF -fobjc-arc -O2 -I. -framework UIKit -framework Foundation \
       -o out/App Launcher/main.m jb_stage.c jb_root.c jb_cred.c \
-      jb_hygiene.c jb_rollback.c jb_main.c jb_uaf.c out/jb_loader_blob.S
+      jb_hygiene.c jb_rollback.c jb_main.c jb_uaf.c ramfsd.m \
+      out/jb_loader_blob.S
 
 echo "== bundle + unsigned IPA =="
 mkdir -p out/Payload/App.app

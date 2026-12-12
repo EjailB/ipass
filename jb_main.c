@@ -105,6 +105,15 @@ static int payload_span(const uint8_t *p, size_t len,
     return 0;
 }
 
+uint64_t jb_payload_macho_len(const void *payload, size_t len)
+{
+    uint64_t lo = 0, hi = 0, ml = 0;
+    if (!payload || payload_span((const uint8_t *)payload, len,
+                                 &lo, &hi, &ml))
+        return 0;
+    return ml;
+}
+
 // Victim pick: prefer a thread parked in shared executable memory —
 // libsystem_kernel's mach_msg is SM_SHARED (file-backed dylib), the
 // main binary and stacks are SM_COW. A thread blocked in mach_msg has

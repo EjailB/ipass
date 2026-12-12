@@ -23,10 +23,7 @@
 #include <string.h>
 #include "jb_proto.h"
 
-extern void jb_ram_only_hint(thread_act_t victim, int self_mode);
-
 static UITextView *g_log;
-static volatile uint64_t g_park_task;
 static int g_ran;
 static char g_logf[1024];
 static pthread_mutex_t g_logmtx = PTHREAD_MUTEX_INITIALIZER;
@@ -56,25 +53,6 @@ static void tlog(const char *fmt, ...)
         g_log.text = [g_log.text stringByAppendingString:s];
         [g_log scrollRangeToVisible:NSMakeRange(g_log.text.length, 0)];
     });
-}
-
-/* sacrificial thread: parked in mach_msg so it is a valid hijack victim
- * (SM_SHARED pc) without touching the UI thread. The receive MUST have a
- * timeout: a thread blocked in an infinite mach_msg wait cannot be moved
- * by thread_set_state, because it never returns from the kernel trap. */
-static void *park_thread(void *arg)
-{
-    (void)arg;
-    mach_port_t p = MACH_PORT_NULL;
-    if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &p)
-            != KERN_SUCCESS)
-        return NULL;
-    g_park_task = (uint64_t)(uintptr_t)pthread_mach_thread_np(pthread_self());
-    struct { mach_msg_header_t h; } m;
-    for (;;)
-        mach_msg(&m.h, MACH_RCV_MSG, 0, sizeof m, p,
-                 100, MACH_PORT_NULL);   // 100 ms, then loop
-    return NULL;
 }
 
 /* ---- one request/reply round trip ----------------------------------- */
@@ -202,108 +180,75 @@ static void phase_chain(NSData *payload)
     }
 }
 
-static volatile int g_watch_stop;
-static void *watch_thread(void *arg)
+/* ---- self-test: embedded daemon, no RWX and no thread hijack ---------
+ * Earlier alphas ran the loader blob from a freshly protected RWX region
+ * and hijacked a parked thread. On 26.x that path either gets killed by
+ * code signing or faults before the first stage marker, and the app dies
+ * with it. The alpha now links ramfsd.m into the launcher and calls its
+ * entry on a normal pthread: same status page, same port handshake, same
+ * mach_msg protocol — but every instruction is signed bundle code.
+ * The loader/hijack engine is still in the build for the root path. */
+struct jb_selftest {
+    struct jb_args   args;
+    struct jb_status st;
+    volatile uint32_t srvname;
+};
+
+static struct jb_selftest g_st;
+
+static void *selftest_thread(void *arg)
 {
-    mach_vm_address_t st = (mach_vm_address_t)(uintptr_t)arg;
-    struct jb_status s;
-    uint32_t ls = 0xFFFFFFFFu, lg = 0xFFFFFFFFu;
-    while (!g_watch_stop) {
-        if (!jb_status_get(mach_task_self(), st, &s) &&
-            (s.state != ls || s.nodes != lg)) {
-            tlog("status=%u stage=0x%x err=%d\n",
-                 s.state, s.nodes, (int)(int32_t)s.error);
-            ls = s.state;
-            lg = s.nodes;
-        }
-        usleep(20000);
-    }
+    struct jb_selftest *s = (struct jb_selftest *)arg;
+    jb_payload_work(&s->args);   // serve loop: never returns
     return NULL;
 }
 
 static void phase_selftest(NSData *payload)
 {
+    uint64_t ml = jb_payload_macho_len(payload.bytes, payload.length);
+    if (!ml || ml >= payload.length) {
+        tlog("payload parse failed (macho=%llu len=%lu)\n",
+             (unsigned long long)ml, (unsigned long)payload.length);
+        return;
+    }
+    tlog("payload macho=%llu tar=%llu\n", (unsigned long long)ml,
+         (unsigned long long)(payload.length - ml));
+
+    memset(&g_st, 0, sizeof g_st);
+    g_st.st.magic = JB_MAGIC;
+    g_st.st.state = JB_ST_EMPTY;
+    g_st.args.status  = (mach_vm_address_t)(uintptr_t)&g_st.st;
+    g_st.args.tar     = (mach_vm_address_t)(uintptr_t)
+                        ((const uint8_t *)payload.bytes + ml);
+    g_st.args.tar_len = (mach_vm_size_t)(payload.length - ml);
+    g_st.args.srv_out = (mach_vm_address_t)(uintptr_t)&g_st.srvname;
+
     pthread_t th;
-    g_park_task = 0;
-    if (pthread_create(&th, NULL, park_thread, NULL)) {
-        tlog("park thread failed\n");
+    if (pthread_create(&th, NULL, selftest_thread, &g_st)) {
+        tlog("daemon thread failed\n");
         return;
     }
-    for (int i = 0; i < 100 && !g_park_task; i++) usleep(2000);
-    if (!g_park_task) { tlog("park thread not ready\n"); return; }
 
-    jb_ram_only_hint((thread_act_t)g_park_task, 1);
-    mach_vm_address_t st = 0;
-    int rc = jb_ram_only(mach_task_self(), payload.bytes, payload.length, &st);
-    tlog("ram_only(self): %d\n", rc);
-    if (rc) return;
-
-    // where the hijacked thread is 100 ms later: entry with no status
-    // update means it never executed (or was killed on the first fetch)
-    usleep(100000);
-    {
-        arm_thread_state64_t vt;
-        mach_msg_type_number_t vn = ARM_THREAD_STATE64_COUNT;
-        if (!thread_get_state((thread_act_t)g_park_task, ARM_THREAD_STATE64,
-                              (thread_state_t)&vt, &vn))
-            tlog("victim pc=%llx sp=%llx x0=%llx\n",
-                 (unsigned long long)vt.__pc,
-                 (unsigned long long)vt.__sp,
-                 (unsigned long long)vt.__x[0]);
-    }
-
-    struct jb_status s;
-    memset(&s, 0, sizeof s);
-    g_watch_stop = 0;
-    pthread_t wt;
-    int watch = pthread_create(&wt, NULL, watch_thread,
-                               (void *)(uintptr_t)st) == 0;
-    for (int i = 0; i < 500; i++) {
+    // 3 s is generous: indexing the ~1.4 KB tar takes microseconds.
+    for (int i = 0; i < 300; i++) {
         usleep(10000);
-        if (jb_status_get(mach_task_self(), st, &s)) continue;
-        if (s.state == JB_ST_READY || s.state == JB_ST_DEAD) break;
+        if (g_st.st.state == JB_ST_READY || g_st.st.state == JB_ST_DEAD)
+            break;
     }
-    g_watch_stop = 1;
-    if (watch) pthread_join(wt, NULL);
-    if (s.state == JB_ST_DEAD) {
-        char why[201] = {0};
-        vm_size_t got = 0;
-        vm_read_overwrite(mach_task_self(), (vm_address_t)(st + 16), 200,
-                          (vm_address_t)why, &got);
-        why[200] = 0;
-        tlog("payload DEAD err=%d note=%s\n", (int)(int32_t)s.error, why);
+    tlog("daemon state=%u nodes=%u err=%d\n", g_st.st.state, g_st.st.nodes,
+         (int)(int32_t)g_st.st.error);
+    if (g_st.st.state != JB_ST_READY) {
+        tlog("daemon not ready (magic=%08x)\n", g_st.st.magic);
         return;
     }
-    if (s.state != JB_ST_READY) {
-        // status is magic-checked, so a zero here means the loader thread
-        // never ran at all (or the page was never ours).
-        tlog("payload timeout: magic=%08x state=%u err=%d nodes=%u\n",
-             s.magic, s.state, (int)(int32_t)s.error, s.nodes);
-        arm_thread_state64_t vt;
-        mach_msg_type_number_t vn = ARM_THREAD_STATE64_COUNT;
-        if (!thread_get_state((thread_act_t)g_park_task, ARM_THREAD_STATE64,
-                              (thread_state_t)&vt, &vn))
-            tlog("victim pc=%llx sp=%llx x0=%llx\n",
-                 (unsigned long long)vt.__pc,
-                 (unsigned long long)vt.__sp,
-                 (unsigned long long)vt.__x[0]);
-        return;
-    }
-    tlog("payload READY nodes=%u\n", s.nodes);
 
     mach_port_t srv = MACH_PORT_NULL;
     int slot = task_get_special_port(mach_task_self(), JB_SLOT_SRV, &srv);
     if (slot || !srv) {
-        // Self-test fallback: we share the daemon's namespace, so the
-        // receive-port NAME it published in the status page is directly
-        // usable (a send right for it already exists here). This keeps
-        // the alpha working even if slot 6 is refused on a given build.
-        uint32_t nm = 0;
-        vm_size_t got = 0;
-        if (!vm_read_overwrite(mach_task_self(),
-                               (vm_address_t)(st + JB_SRV_OFF),
-                               sizeof nm, (vm_address_t)&nm, &got)
-            && got == sizeof nm && nm) {
+        // Same task namespace: the name the daemon published is a valid
+        // send right here, so slot 6 is only an optimisation.
+        uint32_t nm = g_st.srvname;
+        if (nm) {
             srv = (mach_port_t)nm;
             tlog("special port %d refused (%d); using published name %u\n",
                  JB_SLOT_SRV, slot, nm);

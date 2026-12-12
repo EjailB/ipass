@@ -170,8 +170,11 @@ static void payload_dead(volatile uint32_t *st, uint32_t code)
     for (;;) __asm__ volatile("yield");
 }
 
-static void jb_payload_work(struct jb_args *a) __attribute__((used));
-static void jb_payload_work(struct jb_args *a)
+// Non-static on purpose: the alpha self-test links this file into the
+// launcher and calls it directly (signed code, no RWX, no hijack). The
+// loader path still enters through jb_payload_start below.
+void jb_payload_work(struct jb_args *a) __attribute__((used));
+void jb_payload_work(struct jb_args *a)
 {
     if (!a || !a->status || a->status == 0)
         for (;;) __asm__ volatile("yield");
