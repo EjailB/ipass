@@ -178,7 +178,50 @@ iok: AppleMobileFileIntegrity found=1 open=e00002e2
 - `AppleKeyStore open=0` matters for CVE-2026-65343: the OOB-read path
   needs a direct AKS client, and we now have one. The open challenge is
   the ACM session handle, not the service itself.
-- `IOAccelerator` and `AppleH11ANEInterface` were not matched by class
-  name; the GPU/ANE classes need their real names before they can be
-  probed.
+
+### Real class names (v7 run, IORegistry scan)
+
+`scanned=957 interesting=14`. Guessed names were wrong; these are the
+classes the kernel actually publishes (type-0 open):
+
+```
+H1xANELoadBalancer        e00002c7   AGXAcceleratorG12P_B0     e00002c7
+H11ANEIn                  e00002c7   AGXArmFirmwareMapper      e00002c7
+AppleVTempDispatcher      e00002c7   AGXFirmwareKextG12RTBuddy e00002c7
+AppleChestnutDisplayPMU   e00002c7   ANEClientHints            e00002c7
+IOSurfaceRoot             0          AppleAVD                  e00002c7
+AppleJPEGDriver           0          AppleAVE2Driver           e00002e2
+AppleKeyStore             0          AppleSMCSensorDispatcher  e00002c2
+```
+
+- `e00002c2` = `kIOReturnBadArgument`.
+- **Every** GPU/ANE/AVD/ISP class returns `kIOReturnUnsupported`, and
+  AppleAVD stays unsupported across types 0..3. That is not a wrong-name
+  problem any more: the media and accelerator clients are simply not
+  vended to a sandboxed app. CVE-2026-112415/112416 (AppleAVD) are out.
+- The only open surfaces on 23B85 are `IOSurfaceRoot`, `AppleJPEGDriver`
+  and `AppleKeyStore`. Nothing else in the scan is a door.
+
+### RPC transport: descriptor rejected with MACH_SEND_INVALID_TYPE
+
+First v7 run reported `LISTDIR rc=268435471` — the raw code finally
+surfaced instead of `KERN_FAILURE`. `0x1000000F` is
+`MACH_SEND_INVALID_TYPE` (xnu `osfmk/mach/message.h`).
+
+Exact cause: `mach_msg_port_descriptor_t` is
+`{ name; pad1; pad2:16; disposition:8; type:8 }`, and its `type` field is
+the **descriptor kind** (`MACH_MSG_PORT_DESCRIPTOR = 0`), not a port-right
+type. The launcher stored `MACH_MSG_TYPE_PORT_SEND` (0x11) there, so
+`ipc_kmsg_measure_descriptors_from_user()` rejected the message with
+`MACH_SEND_INVALID_TYPE` before any right was copied and before the
+daemon saw the request.
+
+Fix: use the canonical send-once receipt. The client sets
+`msgh_bits = MACH_MSGH_BITS(COPY_SEND, MAKE_SEND_ONCE)` and puts the
+reply port in `msgh_local_port`; the server replies to
+`request.msgh_local_port`. This is what the kernel's copyout does anyway
+(`ipc_kmsg_copyout_header`: `msgh_local_port = reply_name`,
+`msgh_remote_port = dest_name`), and it removes the descriptor entirely.
+The descriptor form stays as a fallback, now with
+`type = MACH_MSG_PORT_DESCRIPTOR`, and the daemon accepts both.
 

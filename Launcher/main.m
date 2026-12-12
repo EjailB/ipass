@@ -55,6 +55,81 @@ static void tlog(const char *fmt, ...)
     });
 }
 
+/* ---- mach error names ------------------------------------------------ */
+// The raw mach_msg code is the only useful signal when a call fails; the
+// old transport returned KERN_FAILURE (5) for every send error, so a
+// descriptor rejection and a dead port looked identical on screen.
+static const char *mach_err_name(int rc)
+{
+    switch (rc) {
+    case 0:                         return "ok";
+    case MACH_SEND_INVALID_DATA:    return "SEND_INVALID_DATA";
+    case MACH_SEND_INVALID_DEST:    return "SEND_INVALID_DEST";
+    case MACH_SEND_TIMED_OUT:       return "SEND_TIMED_OUT";
+    case MACH_SEND_INTERRUPTED:     return "SEND_INTERRUPTED";
+    case MACH_SEND_MSG_TOO_SMALL:   return "SEND_MSG_TOO_SMALL";
+    case MACH_SEND_INVALID_REPLY:   return "SEND_INVALID_REPLY";
+    case MACH_SEND_INVALID_RIGHT:   return "SEND_INVALID_RIGHT";
+    case MACH_SEND_INVALID_NOTIFY:  return "SEND_INVALID_NOTIFY";
+    case MACH_SEND_INVALID_MEMORY:  return "SEND_INVALID_MEMORY";
+    case MACH_SEND_NO_BUFFER:       return "SEND_NO_BUFFER";
+    case MACH_SEND_TOO_LARGE:       return "SEND_TOO_LARGE";
+    case MACH_SEND_INVALID_TYPE:    return "SEND_INVALID_TYPE";
+    case MACH_SEND_INVALID_HEADER:  return "SEND_INVALID_HEADER";
+    case MACH_SEND_INVALID_TRAILER: return "SEND_INVALID_TRAILER";
+    case MACH_RCV_INVALID_NAME:     return "RCV_INVALID_NAME";
+    case MACH_RCV_TIMED_OUT:        return "RCV_TIMED_OUT";
+    case MACH_RCV_TOO_LARGE:        return "RCV_TOO_LARGE";
+    case MACH_RCV_INTERRUPTED:      return "RCV_INTERRUPTED";
+    case MACH_RCV_PORT_DIED:        return "RCV_PORT_DIED";
+    case MACH_RCV_HEADER_ERROR:     return "RCV_HEADER_ERROR";
+    case MACH_RCV_BODY_ERROR:       return "RCV_BODY_ERROR";
+    default:                        return "?";
+    }
+}
+
+/* ---- send side of a call --------------------------------------------- */
+// Canonical client -> server call: the reply port travels as a send-once
+// receipt in msgh_local_port, so the kernel has no out-of-line descriptor
+// (type, disposition) pair to validate. On device the descriptor form was
+// rejected with MACH_SEND_INVALID_TYPE (0x1000000f) before the daemon saw
+// the request. The descriptor path is kept only as a fallback.
+static kern_return_t rpc_send(mach_port_t srv, mach_port_t rcv,
+                              struct jb_req_hdr *q, int *used_desc)
+{
+    *used_desc = 0;
+    q->head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,
+                                       MACH_MSG_TYPE_MAKE_SEND_ONCE);
+    q->head.msgh_local_port  = rcv;
+    q->head.msgh_remote_port = srv;
+    q->head.msgh_size = (mach_msg_size_t)sizeof *q;
+    q->body.msgh_descriptor_count = 0;
+
+    mach_msg_return_t mr = mach_msg(&q->head, MACH_SEND_MSG,
+                                    q->head.msgh_size, 0,
+                                    MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE,
+                                    MACH_PORT_NULL);
+    if (mr == MACH_MSG_SUCCESS) return KERN_SUCCESS;
+
+    *used_desc = 1;
+    q->head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0)
+                        | MACH_MSGH_BITS_COMPLEX;
+    q->head.msgh_local_port = MACH_PORT_NULL;
+    q->body.msgh_descriptor_count = 1;
+    q->reply.name = rcv;
+    q->reply.disposition = MACH_MSG_TYPE_MAKE_SEND;
+    // descriptor->type is the descriptor KIND, not a port-right type:
+    // mach_msg_port_descriptor_t is { name; pad1; pad2:16; disposition:8;
+    // type:8 } and ipc_kmsg_measure_descriptors_from_user() rejects any
+    // value other than MACH_MSG_PORT_DESCRIPTOR with MACH_SEND_INVALID_TYPE.
+    // Putting MACH_MSG_TYPE_PORT_SEND here is what produced 0x1000000f.
+    q->reply.type = MACH_MSG_PORT_DESCRIPTOR;
+
+    mr = mach_msg(&q->head, MACH_SEND_MSG, q->head.msgh_size, 0,
+                  MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+    return (mr == MACH_MSG_SUCCESS) ? KERN_SUCCESS : (kern_return_t)mr;
+}
+
 /* ---- one request/reply round trip ----------------------------------- */
 static kern_return_t rpc(mach_port_t srv, uint32_t op, const char *path,
                          uint64_t off, uint32_t len,
@@ -77,21 +152,6 @@ static kern_return_t rpc(mach_port_t srv, uint32_t op, const char *path,
     }
 
     struct jb_req_hdr *q = (struct jb_req_hdr *)(void *)req;
-    q->head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0)
-                        | MACH_MSGH_BITS_COMPLEX;
-    q->head.msgh_remote_port = srv;
-    q->head.msgh_size = (mach_msg_size_t)sizeof *q;
-    q->body.msgh_descriptor_count = 1;
-    q->reply.name = rcv;
-    // Give the daemon a SEND right to our receive port. MAKE_SEND is the
-    // canonical disposition when the sender owns the receive right; the
-    // old COPY_SEND path also relied on an extra inserted right and made
-    // the descriptor fragile.
-    q->reply.disposition = MACH_MSG_TYPE_MAKE_SEND;
-#ifndef MACH_MSG_TYPE_PORT_SEND
-#define MACH_MSG_TYPE_PORT_SEND MACH_MSG_TYPE_MOVE_SEND
-#endif
-    q->reply.type = MACH_MSG_TYPE_PORT_SEND;
     q->op = op;
     q->offset = off;
     q->len = len;
@@ -100,17 +160,17 @@ static kern_return_t rpc(mach_port_t srv, uint32_t op, const char *path,
     memcpy(q->path, path ? path : "", pl);
     q->path_len = (uint32_t)pl;
 
-    kern_return_t kr = KERN_SUCCESS;
-    mach_msg_return_t mr = mach_msg(&q->head, MACH_SEND_MSG,
-                                    q->head.msgh_size, 0,
-                                    MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE,
-                                    MACH_PORT_NULL);
-    if (mr)
+    int used_desc = 0;
+    kern_return_t kr = rpc_send(srv, rcv, q, &used_desc);
+    mach_msg_return_t mr = 0;
+    if (kr) {
+        tlog("rpc send: %s (reply via %s)\n", mach_err_name((int)kr),
+             used_desc ? "descriptor" : "send-once receipt");
+    } else if ((mr = mach_msg(&rep->h.head, MACH_RCV_MSG, 0, sizeof *rep, rcv,
+                              5000, MACH_PORT_NULL))) {
         kr = (kern_return_t)mr;
-    else if ((mr = mach_msg(&rep->h.head, MACH_RCV_MSG, 0, sizeof *rep, rcv,
-                            5000, MACH_PORT_NULL)))
-        kr = (kern_return_t)mr;
-    else {
+        tlog("rpc recv: %s\n", mach_err_name((int)mr));
+    } else {
         kr = rep->h.status;
         uint32_t n = rep->h.data_len;
         if (n > 4096) n = 4096;

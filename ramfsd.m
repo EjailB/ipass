@@ -87,14 +87,18 @@ static struct jb_node *node_find(const char *path)
 
 /* ---- reply ----------------------------------------------------------- */
 static void reply(kern_return_t status, uint64_t total, const void *data,
-                  uint32_t n, mach_port_t rp)
+                  uint32_t n, mach_port_t rp, int once)
 {
     if (!rp) return;
     struct jb_rep_hdr *h = (struct jb_rep_hdr *)(void *)g_rep;
     uint8_t *dst = (uint8_t *)h + sizeof *h;
     if (n > JB_REP_INLINE) n = JB_REP_INLINE;
     memset(h, 0, sizeof *h);
-    h->head.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND, 0);
+    // A classic request hands us a send-once receipt; consuming it with
+    // MOVE_SEND_ONCE is what frees the caller's reply port. A complex
+    // request (fallback path) hands us a full send right instead.
+    h->head.msgh_bits = MACH_MSGH_BITS(once ? MACH_MSG_TYPE_MOVE_SEND_ONCE
+                                            : MACH_MSG_TYPE_MOVE_SEND, 0);
     h->head.msgh_remote_port = rp;
     h->status = status;
     h->total = total;
@@ -115,8 +119,18 @@ static void serve(void)
                      MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL) != MACH_MSG_SUCCESS)
             continue;
 
-        mach_port_t rp = (u.q.head.msgh_bits & MACH_MSGH_BITS_COMPLEX)
-                         ? u.q.reply.name : MACH_PORT_NULL;
+        // A non-complex request carries the reply port in msgh_local_port:
+        // the kernel's copyout maps the sender's local right there
+        // (ipc_kmsg_copyout_header). A complex request carries it in the
+        // explicit descriptor instead.
+        mach_port_t rp;
+        int once = 0;
+        if (u.q.head.msgh_bits & MACH_MSGH_BITS_COMPLEX) {
+            rp = u.q.reply.name;
+        } else {
+            rp = u.q.head.msgh_local_port;
+            once = 1;
+        }
         if (u.q.path_len >= sizeof u.q.path) {
             if (rp) mach_port_deallocate(mach_task_self(), rp);
             continue;
@@ -125,17 +139,17 @@ static void serve(void)
 
         if (u.q.op == JB_OP_READ) {
             struct jb_node *nd = node_find(u.q.path);
-            if (!nd) { reply(KERN_INVALID_ARGUMENT, 0, 0, 0, rp); continue; }
+            if (!nd) { reply(KERN_INVALID_ARGUMENT, 0, 0, 0, rp, once); continue; }
             uint64_t off = u.q.offset, len = u.q.len;
             if (off > nd->size) off = nd->size;
             if (len > nd->size - off) len = nd->size - off;
             reply(KERN_SUCCESS, nd->size,
                   (const void *)(uintptr_t)(g_tar + nd->off + off),
-                  (uint32_t)len, rp);
+                  (uint32_t)len, rp, once);
         } else if (u.q.op == JB_OP_STAT) {
             struct jb_node *nd = node_find(u.q.path);
             reply(nd ? KERN_SUCCESS : KERN_INVALID_ARGUMENT,
-                  nd ? nd->size : 0, 0, 0, rp);
+                  nd ? nd->size : 0, 0, 0, rp, once);
         } else if (u.q.op == JB_OP_LISTDIR) {
             char *out = (char *)g_rep + sizeof(struct jb_rep_hdr);
             uint32_t used = 0;
@@ -153,9 +167,9 @@ static void serve(void)
                 used += (uint32_t)rl;
                 out[used++] = '\n';
             }
-            reply(KERN_SUCCESS, used, out, used, rp);
+            reply(KERN_SUCCESS, used, out, used, rp, once);
         } else {
-            reply(KERN_INVALID_ARGUMENT, 0, 0, 0, rp);
+            reply(KERN_INVALID_ARGUMENT, 0, 0, 0, rp, once);
         }
     }
 }
