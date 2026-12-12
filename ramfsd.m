@@ -26,6 +26,7 @@ static struct jb_node g_node[JB_MAX_NODES];
 static uint32_t g_nodes;
 static const uint8_t *g_tar;
 static mach_port_t g_srv;
+static volatile uint32_t *g_status;
 static uint8_t g_rep[sizeof(struct jb_rep_hdr) + JB_REP_INLINE]
     __attribute__((aligned(8)));
 
@@ -105,8 +106,17 @@ static void reply(kern_return_t status, uint64_t total, const void *data,
     h->data_len = n;
     if (n && data && data != dst) memcpy(dst, data, n);
     h->head.msgh_size = (mach_msg_size_t)(sizeof *h + n);
-    (void)mach_msg(&h->head, MACH_SEND_MSG, h->head.msgh_size, 0,
-                   MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+    mach_msg_return_t mr = mach_msg(&h->head, MACH_SEND_MSG, h->head.msgh_size,
+                                    0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE,
+                                    MACH_PORT_NULL);
+    // Publish transport progress: the client prints these after the call,
+    // so served=0 means the request never reached us and served=1 with a
+    // non-zero reply_kr means our answer never left.
+    if (g_status) {
+        g_status[JB_SERVED_OFF / 4] += 1;
+        g_status[JB_REPLY_KR_OFF / 4] = (uint32_t)mr;
+        __asm__ volatile("dmb ish" ::: "memory");
+    }
 }
 
 /* ---- server ---------------------------------------------------------- */
@@ -194,6 +204,7 @@ void jb_payload_work(struct jb_args *a)
         for (;;) __asm__ volatile("yield");
     volatile uint32_t *st = (volatile uint32_t *)(uintptr_t)a->status;
     if (st[0] != JB_MAGIC) for (;;) __asm__ volatile("yield");
+    g_status = st;
 
     st[1] = JB_ST_INDEX;
     __asm__ volatile("dmb ish" ::: "memory");

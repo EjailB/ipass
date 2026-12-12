@@ -201,6 +201,95 @@ static kern_return_t rpc(mach_port_t srv, uint32_t op, const char *path,
     return kr;
 }
 
+/* ---- does mach_msg work at all in this app? --------------------------
+ * No daemon, no payload, no descriptors: send one tiny message to a
+ * private port in our own task and receive it. This separates "IPC is
+ * unusable here" from "the daemon's reply never arrives" — the two
+ * possibilities the v8/v9 logs could not tell apart. */
+static void phase_mach_selftest(void)
+{
+    mach_port_t p = MACH_PORT_NULL;
+    kern_return_t kr = mach_port_allocate(mach_task_self(),
+                                          MACH_PORT_RIGHT_RECEIVE, &p);
+    if (kr != KERN_SUCCESS) {
+        tlog("mach selftest: allocate=%d\n", (int)kr);
+        return;
+    }
+    kr = mach_port_insert_right(mach_task_self(), p, p,
+                                MACH_MSG_TYPE_MAKE_SEND);
+    if (kr != KERN_SUCCESS) {
+        tlog("mach selftest: insert=%d\n", (int)kr);
+        mach_port_destroy(mach_task_self(), p);
+        return;
+    }
+
+    struct { mach_msg_header_t h; uint32_t magic; } m, r;
+    memset(&m, 0, sizeof m);
+    m.h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
+    m.h.msgh_remote_port = p;
+    m.h.msgh_local_port = MACH_PORT_NULL;
+    m.h.msgh_id = 0x4a42;
+    m.h.msgh_size = (mach_msg_size_t)sizeof m;
+    m.magic = 0xabcdu;
+
+    kern_return_t s = mach_msg(&m.h, MACH_SEND_MSG, m.h.msgh_size, 0,
+                               MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE,
+                               MACH_PORT_NULL);
+    memset(&r, 0, sizeof r);
+    kern_return_t g = mach_msg(&r.h, MACH_RCV_MSG, 0, sizeof r, p, 1000,
+                               MACH_PORT_NULL);
+    tlog("mach selftest: send=%d recv=%d magic=%x id=%x\n",
+         (int)s, (int)g, r.magic, (unsigned)r.h.msgh_id);
+
+    mach_port_destroy(mach_task_self(), p);
+}
+
+/* ---- bounded RPC: survive a stuck receive ----------------------------
+ * v8 and v9 both stopped right after the send, with no recv line even
+ * though the receive carries a 5 s timeout. A plain call would erase the
+ * rest of the log again, so the call runs on a worker and is abandoned
+ * after a deadline; the daemon counters are printed either way. */
+struct rpc_job {
+    mach_port_t   srv;
+    uint32_t      op;
+    const char   *path;
+    uint64_t      off;
+    uint32_t      len;
+    void         *out;
+    uint32_t      outcap;
+    uint32_t      n;
+    uint64_t      total;
+    kern_return_t kr;
+    volatile int  done;
+};
+
+static void *rpc_thread(void *arg)
+{
+    struct rpc_job *j = (struct rpc_job *)arg;
+    j->kr = rpc(j->srv, j->op, j->path, j->off, j->len,
+                j->out, j->outcap, &j->n, &j->total);
+    __sync_synchronize();
+    j->done = 1;
+    return NULL;
+}
+
+// 0 = returned, 1 = still running at the deadline, -1 = thread failed.
+static int rpc_bounded(struct rpc_job *j, int deadline_ms)
+{
+    j->done = 0;
+    j->kr = KERN_FAILURE;
+    j->n = 0;
+    j->total = 0;
+    pthread_t th;
+    if (pthread_create(&th, NULL, rpc_thread, j)) return -1;
+    for (int waited = 0; waited < deadline_ms; waited += 50) {
+        usleep(50000);
+        __sync_synchronize();
+        if (j->done) return 0;
+    }
+    return 1;
+}
+
 /* ---- phases ---------------------------------------------------------- */
 // payload.bin is a bare Mach-O and rootfs.tar is its own bundle resource.
 // They cannot be shipped concatenated: the signing tool rewrites any
@@ -290,9 +379,11 @@ static void phase_chain(NSData *payload)
  * mach_msg protocol — but every instruction is signed bundle code.
  * The loader/hijack engine is still in the build for the root path. */
 struct jb_selftest {
-    struct jb_args   args;
-    struct jb_status st;
-    volatile uint32_t srvname;
+    struct jb_args args;
+    // Full status page, like jb_ram_only allocates in the real path: the
+    // transport counters sit at fixed offsets past the 16-byte status
+    // struct, so a 16-byte embedded status would be an OOB write.
+    uint8_t        page[4096];
 };
 
 static struct jb_selftest g_st;
@@ -325,13 +416,15 @@ static void phase_selftest(NSData *payload)
          (unsigned long long)lay.lo, (unsigned long long)lay.hi);
 
     memset(&g_st, 0, sizeof g_st);
-    g_st.st.magic = JB_MAGIC;
-    g_st.st.state = JB_ST_EMPTY;
-    g_st.args.status  = (mach_vm_address_t)(uintptr_t)&g_st.st;
+    struct jb_status *sst = (struct jb_status *)(void *)g_st.page;
+    sst->magic = JB_MAGIC;
+    sst->state = JB_ST_EMPTY;
+    g_st.args.status  = (mach_vm_address_t)(uintptr_t)g_st.page;
     g_st.args.tar     = (mach_vm_address_t)(uintptr_t)
                         ((const uint8_t *)payload.bytes + ml);
     g_st.args.tar_len = (mach_vm_size_t)(payload.length - ml);
-    g_st.args.srv_out = (mach_vm_address_t)(uintptr_t)&g_st.srvname;
+    g_st.args.srv_out = (mach_vm_address_t)(uintptr_t)
+                        (g_st.page + JB_SRV_OFF);
     g_st.args.self_mode = 1;
 
     pthread_t th;
@@ -343,13 +436,13 @@ static void phase_selftest(NSData *payload)
     // 3 s is generous: indexing the ~1.4 KB tar takes microseconds.
     for (int i = 0; i < 300; i++) {
         usleep(10000);
-        if (g_st.st.state == JB_ST_READY || g_st.st.state == JB_ST_DEAD)
+        if (sst->state == JB_ST_READY || sst->state == JB_ST_DEAD)
             break;
     }
-    tlog("daemon state=%u nodes=%u err=%d\n", g_st.st.state, g_st.st.nodes,
-         (int)(int32_t)g_st.st.error);
-    if (g_st.st.state != JB_ST_READY) {
-        tlog("daemon not ready (magic=%08x)\n", g_st.st.magic);
+    tlog("daemon state=%u nodes=%u err=%d\n", sst->state, sst->nodes,
+         (int)(int32_t)sst->error);
+    if (sst->state != JB_ST_READY) {
+        tlog("daemon not ready (magic=%08x)\n", sst->magic);
         return;
     }
 
@@ -357,7 +450,7 @@ static void phase_selftest(NSData *payload)
     // directly usable. Do not read slot 6 here — it is the paged ledger
     // port, not ours, and the daemon deliberately leaves it alone.
     mach_port_t srv = MACH_PORT_NULL;
-    uint32_t nm = g_st.srvname;
+    uint32_t nm = *(volatile uint32_t *)(void *)(g_st.page + JB_SRV_OFF);
     if (nm) {
         // ramfsd inserts MAKE_SEND at the same name before publishing it,
         // so this name is already a send destination in our namespace.
@@ -370,22 +463,50 @@ static void phase_selftest(NSData *payload)
         }
     }
 
-    char buf[4097];
-    uint32_t n = 0;
-    uint64_t total = 0;
-    kern_return_t kr = rpc(srv, JB_OP_LISTDIR, "/", 0, 0, buf, 4096, &n, &total);
-    tlog("LISTDIR rc=%d:\n%.*s", (int)kr, (int)n, buf);
-    if (n >= 2) {
-        char first[160];
+    static char ls[4097];
+    static char first[160];
+    static struct rpc_job job;
+    memset(ls, 0, sizeof ls);
+    memset(&job, 0, sizeof job);
+    job.srv = srv;
+    job.op = JB_OP_LISTDIR;
+    job.path = "/";
+    job.out = ls;
+    job.outcap = 4096;
+
+    int stuck = rpc_bounded(&job, 8000);
+    if (stuck < 0)
+        tlog("LISTDIR thread failed\n");
+    else if (stuck)
+        tlog("LISTDIR HANG: worker still inside rpc after 8 s\n");
+    else
+        tlog("LISTDIR rc=%d:\n%.*s", (int)job.kr, (int)job.n, ls);
+
+    __sync_synchronize();
+    uint32_t served = *(volatile uint32_t *)(void *)(g_st.page + JB_SERVED_OFF);
+    uint32_t rkr = *(volatile uint32_t *)(void *)(g_st.page + JB_REPLY_KR_OFF);
+    tlog("daemon served=%u reply_kr=%x\n", served, (unsigned)rkr);
+
+    if (!stuck && job.n >= 2) {
         uint32_t k = 0;
-        while (k < n - 1 && buf[k] != '\n' && k < sizeof first - 1) {
-            first[k] = buf[k];
+        while (k < job.n - 1 && ls[k] != '\n' && k < sizeof first - 1) {
+            first[k] = ls[k];
             k++;
         }
         first[k] = 0;
-        kr = rpc(srv, JB_OP_READ, first, 0, 64, buf, 4096, &n, &total);
-        tlog("READ %.40s rc=%d size=%llu:\n%.*s\n", first, (int)kr,
-             (unsigned long long)total, (int)n, buf);
+        memset(&job, 0, sizeof job);
+        job.srv = srv;
+        job.op = JB_OP_READ;
+        job.path = first;
+        job.len = 64;
+        job.out = ls;
+        job.outcap = 4096;
+        stuck = rpc_bounded(&job, 8000);
+        if (stuck)
+            tlog("READ %.40s HANG: no return in 8 s\n", first);
+        else
+            tlog("READ %.40s rc=%d size=%llu:\n%.*s\n", first, (int)job.kr,
+                 (unsigned long long)job.total, (int)job.n, ls);
     }
 }
 
@@ -423,6 +544,7 @@ static void run_all(void)
     tlog("== run %s ==\n", __DATE__ " " __TIME__);
     NSData *payload = load_payload();
     if (!payload) return;
+    phase_mach_selftest();
     phase_chain(payload);
     phase_selftest(payload);
     phase_classes();

@@ -17,6 +17,12 @@
 // receive-port NAME. Only meaningful when app and daemon share a task
 // namespace (self-test); cross-task it is written but ignored.
 #define JB_SRV_OFF  256u
+// Transport counters live at the end of the same status page (past the
+// dead-note area, before JB_SRV_OFF). The daemon bumps them around every
+// reply, so a silent RPC can be split into "request never arrived" vs
+// "reply never got out" without another guess.
+#define JB_SERVED_OFF   240u
+#define JB_REPLY_KR_OFF 244u
 
 struct jb_args {
     mach_vm_address_t payload;     // thin arm64 Mach-O in host memory
