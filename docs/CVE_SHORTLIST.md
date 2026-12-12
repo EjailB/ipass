@@ -108,3 +108,32 @@ CVE-2025-14174 (ANGLE OOB, WebContent→GPU)
 - `burre_ave2_oob_poc.m`, `burre_ave2_poc.m`, `burre_landscape.md`,
   `burre_112659.md`, `burre_strategy.md`, `burre_84607.md` —
   burrejak22/ios-26-jailbreak-research
+
+## Device evidence (2026-12-12, iPhone12,1 / iOS 26.1 / 23B85)
+
+First live run of the 64747 reachability probe:
+
+```
+ave2: svc=1 ver= o1=e00002e2 o0=e00002e2 crt=0 st=0 cfg=0
+```
+
+- `svc=1` — `AppleAVE2Driver` is in the IORegistry and visible to the app.
+- `o1 = o0 = 0xe00002e2` = `kIOReturnNotPermitted` from `IOServiceOpen`,
+  for both user-client types. The wall is at open, before `CREATE`:
+  sandbox/entitlement, not a wire-format mismatch.
+- `crt/st/cfg = 0` because no client was ever obtained, so the configure
+  gate (and the 64747 overflow path) was never reached.
+- `ver=` empty — the service node does not publish a version under the
+  conventional keys. The launcher now scans all properties for
+  `*version*` and accepts both `CFString` and `CFData`.
+
+**Consequence:** CVE-2026-64747 is not reachable from a sideloaded app on
+26.1 as-is. The next stage is a sandbox escape, not more AVE2 protocol
+work. The launcher also maps a small IOKit surface (IOSurfaceRoot,
+IOAccelerator, AppleJPEGDriver, AppleAVD, ANE, AKS, AMFI) to distinguish
+an AVE2-specific denial from a wholesale sandbox wall.
+
+Separately, the self-test reported `payload parse failed` when
+`macho_len == payload_len` (a bare Mach-O without the appended tar). That
+was a false negative in the launcher, not a corrupted payload: the parser
+now reports magic/ncmds/lo/hi/mend and accepts a tar-less image.

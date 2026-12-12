@@ -152,13 +152,6 @@ static void phase_chain(NSData *payload)
                  (unsigned)ai->create_kr, (unsigned)ai->create_status,
                  (unsigned)ai->configure_kr);
     }
-    {
-        struct jb_iokit_info ii;
-        if (jb_iokit_probe(&ii) == 0)
-            for (uint32_t i = 0; i < ii.count; i++)
-                tlog("iok: %-22s found=%u open=%x\n", ii.e[i].name,
-                     (unsigned)ii.e[i].found, (unsigned)ii.e[i].open_kr);
-    }
     tlog("stage_kernel: %d%s\n", rc, rc == -41 ? " (UAF FILL — см. jb_uaf.c)" : "");
     if (rc) return;
 
@@ -302,6 +295,20 @@ static void phase_selftest(NSData *payload)
     }
 }
 
+/* ---- IOKit surface map ----------------------------------------------
+ * Last on purpose: the payload self-test above is safe (in-process signed
+ * daemon), while an open on a foreign user client is the one call here
+ * that could, in the worst case, take the machine down. Run it after the
+ * safe diagnostics so a panic cannot erase them. */
+static void phase_surface(void)
+{
+    struct jb_iokit_info ii;
+    if (jb_iokit_probe(&ii) != 0) return;
+    for (uint32_t i = 0; i < ii.count; i++)
+        tlog("iok: %-22s found=%u open=%x\n", ii.e[i].name,
+             (unsigned)ii.e[i].found, (unsigned)ii.e[i].open_kr);
+}
+
 static void run_all(void)
 {
     if (g_ran) return;
@@ -311,6 +318,7 @@ static void run_all(void)
     if (!payload) return;
     phase_chain(payload);
     phase_selftest(payload);
+    phase_surface();
     tlog("== done ==\n");
 }
 
