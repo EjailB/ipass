@@ -207,7 +207,8 @@ const struct jb_ave2_info *jb_ave2_last(void);
 struct jb_iokit_entry {
     char     name[32];
     uint32_t found;
-    uint32_t open_kr;
+    uint32_t open_kr[4];   // user-client type 0..3; 0xffffffff = not tried
+    uint32_t open_type;    // first type that opened; 0xffffffff = none
 };
 struct jb_iokit_info {
     uint32_t count;

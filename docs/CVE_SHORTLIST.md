@@ -137,3 +137,48 @@ Separately, the self-test reported `payload parse failed` when
 `macho_len == payload_len` (a bare Mach-O without the appended tar). That
 was a false negative in the launcher, not a corrupted payload: the parser
 now reports magic/ncmds/lo/hi/mend and accepts a tar-less image.
+
+### Root cause: the signing tool rewrites payload.bin
+
+The device bundle's `payload.bin` is 78 128 bytes, while the built file is
+70 752. The extra bytes are not a different build:
+
+| | built | on device |
+|---|---|---|
+| ncmds | 17 | 18 |
+| Mach-O end (`__LINKEDIT` fo+fs) | 66 656 | 78 128 |
+| total | 70 752 (66 656 + 4 096 tar) | 78 128 |
+
+Sideloadly/ESign treats `payload.bin` as a Mach-O (it starts with
+`0xfeedfacf`), adds `LC_CODE_SIGNATURE` (ncmds 17 -> 18), appends a
+7 376-byte signature after the tar and extends `__LINKEDIT` to EOF:
+`70 752 + 7 376 = 78 128`. The tar now sits inside `__LINKEDIT`'s file
+range, so `macho_len` becomes the whole file and `tar_len` becomes 0.
+
+**Fix (v6):** `payload.bin` ships as a bare Mach-O; `rootfs.tar` is a
+separate bundle resource (signing tools leave non-Mach-O files alone); the
+launcher concatenates them in RAM after signing. Expected on device:
+`payload.bin: ~74032`, `rootfs.tar: 4096`, `macho=~74032 tar=4096`,
+`nodes=2`.
+
+### IOKit surface (same device run)
+
+```
+iok: IOSurfaceRoot          found=1 open=0
+iok: AppleJPEGDriver        found=1 open=0
+iok: AppleAVD               found=1 open=e00002c7
+iok: AppleKeyStore          found=1 open=0
+iok: AppleMobileFileIntegrity found=1 open=e00002e2
+```
+
+- The wall is **not global**: IOSurfaceRoot, AppleJPEGDriver and
+  AppleKeyStore open from the sandbox; AMFI and AVE2 return
+  `kIOReturnNotPermitted`; AppleAVD type 0 returns `kIOReturnUnsupported`
+  (`0xe00002c7`), so its client type must be swept (v6 does types 0..3).
+- `AppleKeyStore open=0` matters for CVE-2026-65343: the OOB-read path
+  needs a direct AKS client, and we now have one. The open challenge is
+  the ACM session handle, not the service itself.
+- `IOAccelerator` and `AppleH11ANEInterface` were not matched by class
+  name; the GPU/ANE classes need their real names before they can be
+  probed.
+

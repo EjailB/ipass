@@ -129,12 +129,31 @@ static kern_return_t rpc(mach_port_t srv, uint32_t op, const char *path,
 }
 
 /* ---- phases ---------------------------------------------------------- */
+// payload.bin is a bare Mach-O and rootfs.tar is its own bundle resource.
+// They cannot be shipped concatenated: the signing tool rewrites any
+// Mach-O it finds, appends LC_CODE_SIGNATURE and extends __LINKEDIT over
+// whatever follows, which hid the tar inside the image on the device
+// (2026-12-12: macho=78128, tar=0, nodes=0). Concatenate in RAM instead,
+// after signing, so the tar always starts at the real end of the image.
 static NSData *load_payload(void)
 {
-    NSString *p = [[NSBundle mainBundle] pathForResource:@"payload" ofType:@"bin"];
-    if (!p) { tlog("payload.bin missing\n"); return nil; }
-    NSData *d = [NSData dataWithContentsOfFile:p];
-    tlog("payload.bin: %lu bytes\n", (unsigned long)d.length);
+    NSString *mp = [[NSBundle mainBundle] pathForResource:@"payload"
+                                                   ofType:@"bin"];
+    if (!mp) { tlog("payload.bin missing\n"); return nil; }
+    NSData *m = [NSData dataWithContentsOfFile:mp];
+    if (!m) { tlog("payload.bin unreadable\n"); return nil; }
+    tlog("payload.bin: %lu bytes\n", (unsigned long)m.length);
+
+    NSString *tp = [[NSBundle mainBundle] pathForResource:@"rootfs"
+                                                   ofType:@"tar"];
+    NSData *t = tp ? [NSData dataWithContentsOfFile:tp] : nil;
+    if (t.length)
+        tlog("rootfs.tar: %lu bytes\n", (unsigned long)t.length);
+    else
+        tlog("rootfs.tar: absent (macho-only payload)\n");
+
+    NSMutableData *d = [NSMutableData dataWithData:m];
+    if (t.length) [d appendData:t];
     return d;
 }
 
@@ -305,8 +324,11 @@ static void phase_surface(void)
     struct jb_iokit_info ii;
     if (jb_iokit_probe(&ii) != 0) return;
     for (uint32_t i = 0; i < ii.count; i++)
-        tlog("iok: %-22s found=%u open=%x\n", ii.e[i].name,
-             (unsigned)ii.e[i].found, (unsigned)ii.e[i].open_kr);
+        tlog("iok: %-22s found=%u t0=%x t1=%x t2=%x t3=%x hit=%x\n",
+             ii.e[i].name, (unsigned)ii.e[i].found,
+             (unsigned)ii.e[i].open_kr[0], (unsigned)ii.e[i].open_kr[1],
+             (unsigned)ii.e[i].open_kr[2], (unsigned)ii.e[i].open_kr[3],
+             (unsigned)ii.e[i].open_type);
 }
 
 static void run_all(void)

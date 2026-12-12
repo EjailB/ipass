@@ -333,6 +333,7 @@ static const char *const g_iokit_names[] = {
     "IOAccelerator",
     "AppleJPEGDriver",
     "AppleAVD",
+    "AppleAVDDriver",
     "AppleH11ANEInterface",
     "AppleKeyStore",
     "AppleMobileFileIntegrity",
@@ -360,10 +361,24 @@ int jb_iokit_probe(struct jb_iokit_info *info)
         struct jb_iokit_entry *e = &info->e[info->count++];
         ave2_copy_name(e->name, sizeof e->name, nm);
         e->found = 1;
-        io_connect_t c = 0;
-        kern_return_t kr = IOServiceOpen(svc, mach_task_self(), 0, &c);
-        e->open_kr = (uint32_t)kr;
-        if (kr == KERN_SUCCESS && c) IOServiceClose(c);
+        e->open_type = 0xffffffffu;
+        for (unsigned t = 0; t < 4; t++) e->open_kr[t] = 0xffffffffu;
+
+        // Media user clients can expose several types; sweep them. For
+        // the rest one type-0 open is enough (and keeps the blast radius
+        // of a bad driver small).
+        int sweep = (strncmp(nm, "AppleAVE2", 9) == 0 ||
+                     strncmp(nm, "AppleAVD", 8) == 0);
+        unsigned types = sweep ? 4u : 1u;
+        for (unsigned t = 0; t < types; t++) {
+            io_connect_t c = 0;
+            kern_return_t kr = IOServiceOpen(svc, mach_task_self(), t, &c);
+            e->open_kr[t] = (uint32_t)kr;
+            if (kr == KERN_SUCCESS && c) {
+                if (e->open_type == 0xffffffffu) e->open_type = t;
+                IOServiceClose(c);
+            }
+        }
         IOObjectRelease(svc);
     }
     return 0;

@@ -41,13 +41,18 @@ clang $CF -x c -O2 -c ramfsd.m -o out/payload.o
 clang $CF -nostartfiles -Wl,-e,_jb_payload_start -Wl,-no_fixup_chains \
       -o out/payload.macho out/payload.o
 
-echo "== rootfs tar (appended after the macho) =="
+echo "== rootfs tar (separate resource) =="
 rm -rf out/rootfs
 mkdir -p out/rootfs/etc
 printf 'hello from RAM\n' > out/rootfs/hello.txt
 printf 'root:x:0:0:root:/:/bin/sh\n' > out/rootfs/etc/passwd
 tar --format=ustar -cf out/payload.tar -C out/rootfs .
-cat out/payload.macho out/payload.tar > out/payload_full.bin
+# payload.bin stays a bare Mach-O. Re-signing tools (Sideloadly/ESign)
+# treat any file starting with 0xfeedfacf as a Mach-O: they append their
+# signature and extend __LINKEDIT to EOF. If the tar were concatenated,
+# that extension would swallow it (device 2026-12-12: 66656+4096 became
+# 78128 and tar_len=0). The tar therefore travels as its own resource,
+# and the launcher concatenates the two in RAM after signing.
 
 echo "== launcher app (arm64 ONLY) =="
 # ramfsd.m is linked into the app as well: the alpha self-test calls
@@ -63,7 +68,8 @@ echo "== bundle + unsigned IPA =="
 mkdir -p out/Payload/App.app
 cp out/App out/Payload/App.app/
 cp Launcher/Info.plist out/Payload/App.app/
-cp out/payload_full.bin out/Payload/App.app/payload.bin
+cp out/payload.macho out/Payload/App.app/payload.bin
+cp out/payload.tar out/Payload/App.app/rootfs.tar
 codesign --force --sign - --timestamp=none out/Payload/App.app \
     >/dev/null 2>&1 || true
 (cd out && zip -qry app.ipa Payload)
