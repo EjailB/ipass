@@ -48,6 +48,16 @@ typedef kern_return_t (*jb_ioctc_fn)(
 
 static jb_ioctc_fn g_real_ioctc;
 
+// Interpose needs a declared symbol to take its address; we do not
+// include IOKit.h (the only IOKit use here is via dlsym). This matches
+// the real ABI exactly.
+extern kern_return_t IOConnectCallMethod(
+    mach_port_t conn, uint32_t selector,
+    const uint64_t *input, uint32_t inputCnt,
+    const void *inputStruct, size_t inputStructCnt,
+    uint64_t *output, uint32_t *outputCnt,
+    void *outputStruct, size_t *outputStructCnt);
+
 static int aks_resolve(void)
 {
     if (g_real_ioctc) return 1;
