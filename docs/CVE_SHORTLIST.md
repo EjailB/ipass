@@ -310,3 +310,12 @@ output for `0xfffffff0xxxxxxxx` pointers. Pure read; worst case every
 selector rejects the zero handle. Log lines now include `se_key` and
 `first_sel`.
 
+v13 ran the sweep but reported only `probe_kr=0 outsz=0 kptrs=0` — which
+could not say whether every selector *rejected* the zero handle or the
+calls never reached the driver at all. v14 adds a per-code tally for the
+whole sweep: `kr ok=… iokit=… fail=… other=… last=…` plus `outsz_max`
+and `sel_changed` (selectors that touched the output). With that, the
+next run distinguishes "ACM validation refused the zero handle" (all
+`iokit`/`fail`) from "delivery broken" (`other`), which decides whether
+the AKS door is closed for good or just needs a different message shape.
+

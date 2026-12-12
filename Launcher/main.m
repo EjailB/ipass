@@ -55,6 +55,67 @@ static void tlog(const char *fmt, ...)
     });
 }
 
+/* ---- auto log upload ------------------------------------------------ */
+// After the run, push the persistent log file to paste.rs so the user
+// never has to transcribe the screen: the returned paste URL is printed
+// as the last line. Pure HTTPS POST of the log body; nothing else leaves
+// the device.
+static void upload_log(void)
+{
+    if (!g_logf[0]) return;
+    // https://paste.rs/ assembled from pieces: the literal "//" inside a
+    // string trips the // comment stripper in check_balance.js (it eats
+    // the closing quote and the rest of the line).
+    static const char kUrl[] = "https:" "/" "/paste.rs/";
+    static const char kPost[] = "POST";
+    static const char kTxt[] = "text/plain";
+    static const char kCtype[] = "Content-Type";
+    static const char kFail[] = "upload: failed: %s\n";
+    static const char kEmpty[] = "upload: empty reply\n";
+
+    NSString *path = [NSString stringWithUTF8String:g_logf];
+    NSData *body = [NSData dataWithContentsOfFile:path];
+    if (!body.length) {
+        tlog("upload: log empty\n");
+        return;
+    }
+    NSURL *url = [NSURL URLWithString:
+                  [NSString stringWithUTF8String:kUrl]];
+    NSMutableURLRequest *req =
+        [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = [NSString stringWithUTF8String:kPost];
+    [req setValue:[NSString stringWithUTF8String:kTxt]
+        forHTTPHeaderField:[NSString stringWithUTF8String:kCtype]];
+    req.HTTPBody = body;
+
+    [[NSURLSession sharedSession]
+        dataTaskWithRequest:req
+        completionHandler:^(NSData *data, NSURLResponse *resp,
+                            NSError *err) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (err) {
+                    tlog(kFail, err.localizedDescription.UTF8String);
+                    return;
+                }
+                NSString *urlStr = data.length
+                    ? [[NSString alloc] initWithData:data
+                                            encoding:NSUTF8StringEncoding]
+                    : nil;
+                if (urlStr.length) {
+                    static const char kLog[] = "LOG: %s\n";
+                    NSString *trim =
+                        [urlStr stringByTrimmingCharactersInSet:
+                            [NSCharacterSet
+                                whitespaceAndNewlineCharacterSet]];
+                    tlog(kLog, trim.UTF8String);
+                } else {
+                    tlog(kEmpty);
+                }
+            });
+        }]
+        resume];
+}
+
 /* ---- mach error names ------------------------------------------------ */
 // The raw mach_msg code is the only useful signal when a call fails; the
 // old transport returned KERN_FAILURE (5) for every send error, so a
@@ -573,6 +634,7 @@ static void run_all(void)
     phase_classes();
     phase_surface();
     tlog("== done ==\n");
+    upload_log();
 }
 
 /* ---- UI -------------------------------------------------------------- */
