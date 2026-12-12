@@ -282,6 +282,12 @@ struct jb_aks_info {
     uint32_t kr_other;     // sweep: selectors answered anything else
     uint32_t kr_last;      // sweep: last selector's code
     uint32_t sel_changed;  // sweep: selectors that touched the output
+    // v16: which selectors answered KERN_SUCCESS and what the "other"
+    // codes were — `kr ok=2` needs names, not just a count.
+    uint32_t okcnt;
+    uint32_t othercnt;
+    struct aks_selrec { uint32_t sel; uint32_t kr; uint32_t used; }
+        okrec[32], other[16];
     uint64_t slide;        // KASLR slide if computed, else 0
     char     handle_hex[40];
 };

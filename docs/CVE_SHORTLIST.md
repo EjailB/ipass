@@ -319,3 +319,11 @@ next run distinguishes "ACM validation refused the zero handle" (all
 `iokit`/`fail`) from "delivery broken" (`other`), which decides whether
 the AKS door is closed for good or just needs a different message shape.
 
+### Auto log upload (v15)
+
+No more transcribing the screen: after `== done ==` the app POSTs the
+persistent `run.log` to `https://paste.rs/` (HTTPS, body = the log) and
+prints the paste URL as `LOG: <url>`. The user just installs, opens,
+and pastes that one URL back. Nothing else leaves the device; the upload
+is best-effort (on failure the log stays on screen/file as before).
+
