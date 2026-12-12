@@ -200,10 +200,12 @@ void jb_payload_work(struct jb_args *a)
     // this cell is written but the app ignores it (foreign namespace).
     if (a->srv_out)
         *(volatile uint32_t *)(uintptr_t)a->srv_out = (uint32_t)rcv;
-    if (task_set_special_port(mach_task_self(), JB_SLOT_SRV, rcv)
-            != KERN_SUCCESS) {
-        if (!a->srv_out)
-            payload_dead(st, 0xFFFFFF24u);      // -220: slot refused
+    if (a->self_mode) {
+        // Same task: the published name is a usable send right, and slot
+        // 6 (TASK_PAGED_LEDGER_PORT) is left untouched on purpose.
+    } else if (task_set_special_port(mach_task_self(), JB_SLOT_SRV, rcv)
+                   != KERN_SUCCESS) {
+        payload_dead(st, 0xFFFFFF24u);          // -220: slot refused
     }
     g_srv = rcv;
 

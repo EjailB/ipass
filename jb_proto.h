@@ -31,6 +31,11 @@ struct jb_args {
     mach_vm_address_t tar;         // tar bytes (payload + macho_len)
     mach_vm_size_t    tar_len;
     mach_vm_address_t srv_out;     // 4-byte slot: daemon's receive name
+    // 1 = app and daemon share a task (alpha self-test). The daemon then
+    // publishes its port name and does NOT call task_set_special_port():
+    // slot 6 is TASK_PAGED_LEDGER_PORT, and replacing a ledger port is a
+    // needless kernel-visible side effect when the name is enough.
+    uint32_t          self_mode;
 };
 
 struct jb_status {

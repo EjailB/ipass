@@ -222,6 +222,7 @@ static void phase_selftest(NSData *payload)
                         ((const uint8_t *)payload.bytes + ml);
     g_st.args.tar_len = (mach_vm_size_t)(payload.length - ml);
     g_st.args.srv_out = (mach_vm_address_t)(uintptr_t)&g_st.srvname;
+    g_st.args.self_mode = 1;
 
     pthread_t th;
     if (pthread_create(&th, NULL, selftest_thread, &g_st)) {
@@ -242,17 +243,16 @@ static void phase_selftest(NSData *payload)
         return;
     }
 
+    // Same task namespace: the daemon's published receive-port name is
+    // directly usable. Do not read slot 6 here — it is the paged ledger
+    // port, not ours, and the daemon deliberately leaves it alone.
     mach_port_t srv = MACH_PORT_NULL;
-    int slot = task_get_special_port(mach_task_self(), JB_SLOT_SRV, &srv);
-    if (slot || !srv) {
-        // Same task namespace: the name the daemon published is a valid
-        // send right here, so slot 6 is only an optimisation.
-        uint32_t nm = g_st.srvname;
-        if (nm) {
-            srv = (mach_port_t)nm;
-            tlog("special port %d refused (%d); using published name %u\n",
-                 JB_SLOT_SRV, slot, nm);
-        } else {
+    uint32_t nm = g_st.srvname;
+    if (nm) {
+        srv = (mach_port_t)nm;
+    } else {
+        int slot = task_get_special_port(mach_task_self(), JB_SLOT_SRV, &srv);
+        if (slot || !srv) {
             tlog("no server port (slot kr=%d, name empty)\n", slot);
             return;
         }

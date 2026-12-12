@@ -229,6 +229,7 @@ int jb_ram_only(task_t host, const void *payload, size_t payload_len,
         .tar_len     = payload_len > macho_len
                        ? payload_len - macho_len : 0,
         .srv_out     = region + st_at + JB_SRV_OFF,
+        .self_mode   = 0,
     };
     if (vm_write(host, (vm_address_t)(region + args_at),
                  (vm_offset_t)&a, (mach_msg_type_number_t)sizeof a))
