@@ -88,32 +88,33 @@ static void upload_log(void)
         forHTTPHeaderField:[NSString stringWithUTF8String:kCtype]];
     req.HTTPBody = body;
 
-    [[NSURLSession sharedSession]
-        dataTaskWithRequest:req
-        completionHandler:^(NSData *data, NSURLResponse *resp,
-                            NSError *err) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (err) {
-                    tlog(kFail, err.localizedDescription.UTF8String);
-                    return;
-                }
-                NSString *urlStr = data.length
-                    ? [[NSString alloc] initWithData:data
-                                            encoding:NSUTF8StringEncoding]
-                    : nil;
-                if (urlStr.length) {
-                    static const char kLog[] = "LOG: %s\n";
-                    NSString *trim =
-                        [urlStr stringByTrimmingCharactersInSet:
-                            [NSCharacterSet
-                                whitespaceAndNewlineCharacterSet]];
-                    tlog(kLog, trim.UTF8String);
-                } else {
-                    tlog(kEmpty);
-                }
-            });
-        }]
-        resume];
+    NSURLSession *sess = [NSURLSession sharedSession];
+    NSURLSessionDataTask *task = [sess dataTaskWithRequest:req
+                                         completionHandler:^(NSData *data,
+                                                             NSURLResponse *resp,
+                                                             NSError *err) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (err) {
+                tlog(kFail, err.localizedDescription.UTF8String);
+                return;
+            }
+            NSString *urlStr = data.length
+                ? [[NSString alloc] initWithData:data
+                                        encoding:NSUTF8StringEncoding]
+                : nil;
+            if (urlStr.length) {
+                static const char kLog[] = "LOG: %s\n";
+                NSString *trim =
+                    [urlStr stringByTrimmingCharactersInSet:
+                        [NSCharacterSet
+                            whitespaceAndNewlineCharacterSet]];
+                tlog(kLog, trim.UTF8String);
+            } else {
+                tlog(kEmpty);
+            }
+        });
+    }];
+    [task resume];
 }
 
 /* ---- mach error names ------------------------------------------------ */
