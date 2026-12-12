@@ -66,11 +66,6 @@ static kern_return_t rpc(mach_port_t srv, uint32_t op, const char *path,
     mach_port_t rcv = MACH_PORT_NULL;
     if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &rcv))
         return KERN_FAILURE;
-    if (mach_port_insert_right(mach_task_self(), rcv, rcv,
-                               MACH_MSG_TYPE_MAKE_SEND)) {
-        mach_port_destroy(mach_task_self(), rcv);
-        return KERN_FAILURE;
-    }
 
     union { mach_msg_header_t h; uint8_t raw[2048]; } *req = calloc(1, sizeof *req);
     union { struct jb_rep_hdr h; uint8_t raw[sizeof(struct jb_rep_hdr) + 4096]; } *rep
@@ -88,10 +83,11 @@ static kern_return_t rpc(mach_port_t srv, uint32_t op, const char *path,
     q->head.msgh_size = (mach_msg_size_t)sizeof *q;
     q->body.msgh_descriptor_count = 1;
     q->reply.name = rcv;
-    // Give the daemon a SEND right to our receive port (COPY_SEND keeps
-    // our receive right here, so the reply can arrive). disposition tells
-    // the kernel what to copy; type is the right the receiver gets.
-    q->reply.disposition = MACH_MSG_TYPE_COPY_SEND;
+    // Give the daemon a SEND right to our receive port. MAKE_SEND is the
+    // canonical disposition when the sender owns the receive right; the
+    // old COPY_SEND path also relied on an extra inserted right and made
+    // the descriptor fragile.
+    q->reply.disposition = MACH_MSG_TYPE_MAKE_SEND;
 #ifndef MACH_MSG_TYPE_PORT_SEND
 #define MACH_MSG_TYPE_PORT_SEND MACH_MSG_TYPE_MOVE_SEND
 #endif
@@ -105,12 +101,15 @@ static kern_return_t rpc(mach_port_t srv, uint32_t op, const char *path,
     q->path_len = (uint32_t)pl;
 
     kern_return_t kr = KERN_SUCCESS;
-    if (mach_msg(&q->head, MACH_SEND_MSG, q->head.msgh_size, 0,
-                 MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL))
-        kr = KERN_FAILURE;
-    else if (mach_msg(&rep->h.head, MACH_RCV_MSG, 0, sizeof *rep, rcv,
-                      5000, MACH_PORT_NULL))
-        kr = MACH_RCV_TIMED_OUT;
+    mach_msg_return_t mr = mach_msg(&q->head, MACH_SEND_MSG,
+                                    q->head.msgh_size, 0,
+                                    MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE,
+                                    MACH_PORT_NULL);
+    if (mr)
+        kr = (kern_return_t)mr;
+    else if ((mr = mach_msg(&rep->h.head, MACH_RCV_MSG, 0, sizeof *rep, rcv,
+                            5000, MACH_PORT_NULL)))
+        kr = (kern_return_t)mr;
     else {
         kr = rep->h.status;
         uint32_t n = rep->h.data_len;
@@ -286,6 +285,8 @@ static void phase_selftest(NSData *payload)
     mach_port_t srv = MACH_PORT_NULL;
     uint32_t nm = g_st.srvname;
     if (nm) {
+        // ramfsd inserts MAKE_SEND at the same name before publishing it,
+        // so this name is already a send destination in our namespace.
         srv = (mach_port_t)nm;
     } else {
         int slot = task_get_special_port(mach_task_self(), JB_SLOT_SRV, &srv);
@@ -331,6 +332,16 @@ static void phase_surface(void)
              (unsigned)ii.e[i].open_type);
 }
 
+static void phase_classes(void)
+{
+    struct jb_iokit_classes cc;
+    if (jb_iokit_classes(&cc) != 0) return;
+    tlog("ioks: scanned=%u interesting=%u\n", cc.total, cc.count);
+    for (uint32_t i = 0; i < cc.count; i++)
+        tlog("iokc: %-24s open=%x\n", cc.c[i].name,
+             (unsigned)cc.c[i].open_kr);
+}
+
 static void run_all(void)
 {
     if (g_ran) return;
@@ -340,6 +351,7 @@ static void run_all(void)
     if (!payload) return;
     phase_chain(payload);
     phase_selftest(payload);
+    phase_classes();
     phase_surface();
     tlog("== done ==\n");
 }

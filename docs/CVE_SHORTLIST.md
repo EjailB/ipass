@@ -159,7 +159,7 @@ range, so `macho_len` becomes the whole file and `tar_len` becomes 0.
 separate bundle resource (signing tools leave non-Mach-O files alone); the
 launcher concatenates them in RAM after signing. Expected on device:
 `payload.bin: ~74032`, `rootfs.tar: 4096`, `macho=~74032 tar=4096`,
-`nodes=2`.
+`nodes>0`.
 
 ### IOKit surface (same device run)
 

@@ -216,6 +216,22 @@ struct jb_iokit_info {
 };
 int jb_iokit_probe(struct jb_iokit_info *info);
 
+// IORegistry class scan: the real class names of the media/GPU/ANE
+// services on this build. Guessing names is what left AppleAVD at
+// kIOReturnUnsupported; this reads what the kernel actually publishes
+// (IOObjectGetClass) and tries one type-0 open per unique class.
+#define JB_IOKIT_CLASSES 24
+struct jb_iokit_class {
+    char     name[48];
+    uint32_t open_kr;
+};
+struct jb_iokit_classes {
+    uint32_t total;   // services visited
+    uint32_t count;   // unique interesting classes
+    struct jb_iokit_class c[JB_IOKIT_CLASSES];
+};
+int jb_iokit_classes(struct jb_iokit_classes *out);
+
 int      jb_uaf_open(void);
 void     jb_uaf_close(void);
 int      jb_uaf_window(uint64_t *base, uint64_t *len);

@@ -383,3 +383,51 @@ int jb_iokit_probe(struct jb_iokit_info *info)
     }
     return 0;
 }
+
+// ---- IORegistry class scan ------------------------------------------
+static int class_interesting(const char *n)
+{
+    static const char *need[] = {
+        "avd", "ave", "ane", "agx", "gpu", "jpeg", "keystore", "surface", "isp"
+    };
+    for (unsigned i = 0; i < sizeof(need) / sizeof(need[0]); i++)
+        if (ave2_key_has(n, need[i])) return 1;
+    return 0;
+}
+
+int jb_iokit_classes(struct jb_iokit_classes *out)
+{
+    if (!out) return -1;
+    memset(out, 0, sizeof *out);
+
+    CFMutableDictionaryRef m = IOServiceMatching("IOService");
+    if (!m) return -2;
+    io_iterator_t it = 0;
+    if (IOServiceGetMatchingServices(MACH_PORT_NULL, m, &it)
+            != KERN_SUCCESS || !it)
+        return -3;
+
+    io_object_t obj;
+    while ((obj = IOIteratorNext(it))) {
+        out->total++;
+        io_name_t cls;
+        if (IOObjectGetClass(obj, cls) == KERN_SUCCESS &&
+            class_interesting(cls)) {
+            int dup = 0;
+            for (uint32_t i = 0; i < out->count; i++)
+                if (!strcmp(out->c[i].name, cls)) { dup = 1; break; }
+            if (!dup && out->count < JB_IOKIT_CLASSES) {
+                struct jb_iokit_class *e = &out->c[out->count++];
+                ave2_copy_name(e->name, sizeof e->name, cls);
+                io_connect_t c = 0;
+                kern_return_t kr = IOServiceOpen(obj, mach_task_self(), 0,
+                                                 &c);
+                e->open_kr = (uint32_t)kr;
+                if (kr == KERN_SUCCESS && c) IOServiceClose(c);
+            }
+        }
+        IOObjectRelease(obj);
+    }
+    IOObjectRelease(it);
+    return 0;
+}
