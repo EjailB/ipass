@@ -298,8 +298,10 @@ int jb_aks_probe(struct jb_aks_info *info)
         uint64_t slide = 0;
         uint32_t kptrs = 0;
         for (uint32_t sel = 1; sel <= 163; sel++) {
+            uint32_t krn = 0, nf = 0;
             int n = aks_probe_selector((mach_port_t)info->conn, h, sel,
-                                       &slide);
+                                       &slide, &krn, &nf);
+            aks_tally(info, krn, nf);
             kptrs += (uint32_t)n;
             if (kptrs && slide) break;
         }
