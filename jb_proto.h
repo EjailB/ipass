@@ -160,6 +160,24 @@ uint64_t jb_payload_macho_len(const void *payload, size_t len);
 // 23B85 vs 26.7.x kernelcache on the 86916 fix, identify the freed
 // object and its zone, then implement jb_uaf_open() on top of it.
 // Until then open() returns -1 and the chain reports -41 cleanly.
+// AppleAVE2 reachability probe (CVE-2026-64747). Fills the struct below
+// and returns 0 if the probe ran (whether or not the service answered).
+// This is a door test, not a kernel primitive: create/configure results
+// are diagnostics, not kread/kwrite.
+struct jb_ave2_info {
+    uint32_t service_found;
+    uint32_t open_type1_kr;
+    uint32_t open_type0_kr;
+    uint32_t conn;
+    uint32_t create_kr;
+    uint32_t create_status;
+    uint64_t session;
+    uint32_t configure_kr;
+    uint32_t configure_status;
+    char     version[16];
+};
+int      jb_ave2_probe(struct jb_ave2_info *info);
+
 int      jb_uaf_open(void);
 void     jb_uaf_close(void);
 int      jb_uaf_window(uint64_t *base, uint64_t *len);

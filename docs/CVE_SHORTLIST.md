@@ -1,0 +1,110 @@
+# CVE shortlist — iPhone 11 (`iPhone12,1`), iOS 26.1 (23B85)
+
+Дата: 2026-12-12. Источники: Apple Security Advisories (26.1/26.6/26.6.1),
+Google TAG / iVerify (DarkSword), burrejak22/ios-26-jailbreak-research,
+eddinos2/CVE-2026-64747, ByteV0rtex/CVE-2026-65343.
+
+**Правило отбора:** устройство на 26.1, значит годятся только баги,
+пропатченные ПОСЛЕ 26.1. Всё, что зафиксировано в самой 26.1, — мёртвое.
+
+---
+
+## 0. Уже исправлено в 26.1 — НЕ ТРАТИТЬ ВРЕМЯ
+
+| CVE | Компонент | Роль | Почему мимо |
+|---|---|---|---|
+| CVE-2025-43398 | Kernel | kernel memory handling | фикс ровно в 26.1 |
+| CVE-2025-43510 | Kernel (COW → mediaplaybackd) | sandbox escape (DarkSword) | фикс ровно в 26.1 |
+| CVE-2025-43520 | Kernel (VFS race) | kernel R/W (DarkSword) | фикс ровно в 26.1 |
+
+DarkSword-цепочка целиком построена на багах, которые 26.1 и закрывает.
+Поэтому «взять DarkSword» на 26.1 нельзя.
+
+---
+
+## 1. Kernel code execution (app → kernel) — главный интерес для root
+
+| CVE | Компонент | Тип | Fixed in | Публичный PoC | Заметки |
+|---|---|---|---|---|---|
+| **CVE-2026-64747** | AVEVideoEncoder / AppleAVE2 | 32-bit overflow размера LRB → heap/DART corruption → kernel code exec | 26.6 | **да**: eddinos2 — полный RE wire-протокола + reachability PoC | iPhone 11+ явно в списке Apple; capability-gate может отсечь overflow-размеры; не weaponized |
+| CVE-2026-84607 | AVEVideoEncoder | race → kernel code exec из sandbox | 26.7 | нет | burre: «deprioritized, другой trigger shape» |
+| CVE-2026-86916 | XNU Kernel | UAF → arbitrary code with kernel privileges | 26.7 | нет | Wang Yu; в burre помечен «Partial» |
+| CVE-2026-112468/69/70 | AppleAVE2 | OOB write (Hcamael-family) | 26.7.2 | panic подтверждён на 26.6.2 (burre) | кандидат в write-примитив |
+| CVE-2026-112466 | AppleAVE2 | OOB read → KASLR | 26.7.2 | burre top priority, не триггернут | infoleak |
+| CVE-2026-112689 | AVEVideoEncoder | kernel memory corruption | 26.7.2 | нет | Franco Belman |
+| CVE-2026-28968 | Kernel | OOB write → corrupt kernel memory | 26.6 | нет | Calif.io |
+| CVE-2026-84507/84561/84566/84599 | Kernel | memory corruption | 26.7 / 26.7.2 | нет | STAR Labs и др. |
+| CVE-2026-65350 / 112514 / 112516 / 112517 | Kernel | UAF | 26.7.x | нет | Pangu, STAR Labs и др. |
+
+## 2. KASLR / kernel infoleak
+
+| CVE | Компонент | Тип | Fixed in | Публичный PoC | Заметки |
+|---|---|---|---|---|---|
+| **CVE-2026-65343** | AppleKeyStore | OOB read → kernel ptr leak → KASLR | 26.6.1 | **да**: ByteV0rtex (sideload app, без entitlement) | на физ. iOS 26 SE-подпись уходит в `ctkd` XPC; прямой AKS заблокирован sandbox'ом → нужен post-sandbox |
+| CVE-2026-112466 | AppleAVE2 | OOB read → KASLR | 26.7.2 | burre: не триггернут | альтернатива 65343 |
+| CVE-2026-65405 / 112665 / 84530 / 84622 / 65359 / 113910 / 112476 / 112515 / 112554 | разные | info disclosure | 26.7+ | нет | пул запасных |
+| CVE-2026-43687 | Kernel (via NFS) | kernel memory disclosure | 26.7 | нет | нужен NFS-вектор |
+
+## 3. Root / privilege escalation
+
+| CVE | Компонент | Тип | Fixed in | Публичный PoC | Заметки |
+|---|---|---|---|---|---|
+| CVE-2026-43689 | XNU Kernel | permissions issue: «app gains root» | 26.7 | burre тестировал на устройстве → EPERM | по факту chroot entitlement bypass, работает только из root; Apple-текст оптимистичнее реальности |
+
+## 4. Sandbox escape (нужен, если вход через WebKit)
+
+| CVE | Компонент | Тип | Fixed in | Публичный PoC | Заметки |
+|---|---|---|---|---|---|
+| **CVE-2025-14174** | ANGLE (WebGL/Metal) | OOB write | 26.2 | **да**: Satirush, houseofint3 | WebContent → GPU process; стадия 2 DarkSword |
+| CVE-2026-84624 | CoreML | sandbox escape | 26.7.x | нет | доступ к restricted files |
+| CVE-2026-65363 | Security framework | sandbox escape | 26.7.x | нет | |
+| CVE-2026-112690 | App Store WebContent | sandbox escape | 26.7.x | нет | Cisco Talos |
+
+## 5. WebKit / JSC entry (нужен, если старт со страницы)
+
+| CVE | Компонент | Тип | Fixed in | Публичный PoC | Заметки |
+|---|---|---|---|---|---|
+| **CVE-2026-112659** | JavaScriptCore (DFG Spread) | type confusion | 26.7.2 | анализ в burre | самый контролируемый примитив |
+| **CVE-2026-43715** | WebKit (CSSFontFace) | UAF → memory corruption | 26.5.2 / 26.7 | jailbreak-research опубликован 2026-11-01 | кандидат во вход |
+| CVE-2026-112623 | WebKit | UAF → RCE | 26.7.2 | нет | |
+| CVE-2026-86974 / 113949 | WebKit | type confusion | 26.7.x | нет | |
+
+---
+
+## Рекомендуемая цепочка (app-only, без браузера)
+
+```
+Stage 1  CVE-2026-64747   AVEVideoEncoder OOB → kernel write primitive
+         └ если capability-gate режет размеры → CVE-2026-112468 (Hcamael OOB)
+                                              или CVE-2026-112689
+Stage 2  CVE-2026-65343   AppleKeyStore OOB read → KASLR slide
+         └ fallback: CVE-2026-112466 (AppleAVE2 OOB read)
+Stage 3  cred swap (jb_root.c / jb_cred.c) → uid 0
+Stage 4  persistent rootless bootstrap (/var/jb) → Sileo
+```
+
+Альтернатива с веб-входом:
+
+```
+CVE-2025-14174 (ANGLE OOB, WebContent→GPU)
+  → sandbox escape (CVE-2026-84624 / 65363 / 112690)
+  → CVE-2026-64747 → root
+```
+
+## Честные оговорки
+
+- Ни по 64747, ни по 84607, ни по 86916 нет готового weaponized-эксплойта под
+  26.1/A13. 64747 — самый документированный (полный wire-протокол + математика
+  overflow), но у автора PoC «reachability only», без живого overflow.
+- 65343 на физическом устройстве требует уже выйти из sandbox (AKS через ctkd).
+- Всё равно это настоящая exploit-разработка с итерациями на телефоне, а не
+  «собрал и заработало».
+
+## Скачанные исходники (`out/cve/`)
+
+- `64747_poc_ave2_reach.c`, `64747_ave2_wire.h`, `64747_WIRE_FORMAT.md`,
+  `64747_FIRE_READY.md` — eddinos2/CVE-2026-64747
+- `65343_poc_aks_oob.m`, `65343_README.md` — ByteV0rtex/CVE-2026-65343
+- `burre_ave2_oob_poc.m`, `burre_ave2_poc.m`, `burre_landscape.md`,
+  `burre_112659.md`, `burre_strategy.md`, `burre_84607.md` —
+  burrejak22/ios-26-jailbreak-research

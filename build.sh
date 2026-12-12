@@ -54,8 +54,9 @@ echo "== launcher app (arm64 ONLY) =="
 # jb_payload_work() directly (signed code) instead of executing the
 # loader blob from RWX memory. Same daemon, same protocol, no hijack.
 clang $CF -fobjc-arc -O2 -I. -framework UIKit -framework Foundation \
+      -framework IOKit \
       -o out/App Launcher/main.m jb_stage.c jb_root.c jb_cred.c \
-      jb_hygiene.c jb_rollback.c jb_main.c jb_uaf.c ramfsd.m \
+      jb_hygiene.c jb_rollback.c jb_main.c jb_uaf.c jb_ave2.c ramfsd.m \
       out/jb_loader_blob.S
 
 echo "== bundle + unsigned IPA =="

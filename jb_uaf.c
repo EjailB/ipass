@@ -1,10 +1,12 @@
-// jb_uaf.c — kernel read/write layer for CVE-2026-86916 (XNU UAF).
-//
-// STATUS (2026-12-09): the trigger is a FILL — there is no public PoC.
-// The burrejak22 repository ("ios-26-jailbreak-research") documents the
-// CVE only as "PARTIALLY CHARACTERIZED": no trigger, no freed-object
-// identification, no kread/kwrite, and no iOS 26.1 material at all
-// (verified by full-tree + full-history inspection).
+// jb_uaf.c — kernel read/write layer. Two CVEs are in play:
+//   CVE-2026-64747  AppleAVE2 overflow -> kernel write primitive (fixed 26.6)
+//   CVE-2026-86916  XNU UAF           -> kernel R/W            (fixed 26.7)
+// Both are live on 26.1. STATUS (2026-12-12): no weaponized public
+// exploit exists for either; the 64747 public PoC is reachability +
+// analytically proven overflow math. So jb_uaf_open() now runs the
+// 64747 reachability probe (jb_ave2.c) and reports the exact kernel
+// gate reached, but still refuses to claim a primitive that is not
+// there. Its return stays -1 until a real kread/kwrite exists.
 //
 // FILL (how to obtain): diff kernelcache.release.iPhone12,1 23B85 against
 // a 26.7.x build with Ghidra/BinDiff, locate the 86916 fix (notes list
@@ -35,7 +37,21 @@ static uint64_t g_slide;
 
 int jb_uaf_open(void)
 {
-    // FILL: trigger (see header comment). No partial state is left behind.
+    // Step 1 of the 64747 chain: prove the door is reachable on THIS
+    // device. The probe is IOKit-only, sandbox-safe, and fires the
+    // overflow configure only after a real session cookie exists.
+    struct jb_ave2_info vi;
+    int prc = jb_ave2_probe(&vi);
+    jb_log("ave2: rc=%d svc=%u ver=%s open1=%x open0=%x "
+           "create=%x st=%x cfg=%x",
+           prc, (unsigned)vi.service_found, vi.version,
+           (unsigned)vi.open_type1_kr, (unsigned)vi.open_type0_kr,
+           (unsigned)vi.create_kr, (unsigned)vi.create_status,
+           (unsigned)vi.configure_kr);
+
+    // A reached user client is a door, not a key: no kread/kwrite exists
+    // until the configure gate is actually crossed and a primitive is
+    // built on top. Refuse cleanly, leave no partial state behind.
     g_open = 0;
     g_win_base = 0;
     g_win_len = 0;
