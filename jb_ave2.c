@@ -58,6 +58,21 @@
 #define AVE2_F_P8           0x2f68u  // bit depth; 10
 #define AVE2_F_P9           0x2f74u  // byte; bit0 must be 0
 
+// Last probe result, so the launcher UI can show it (jb_log is stderr only).
+static struct jb_ave2_info g_last;
+static int g_have_last;
+
+const struct jb_ave2_info *jb_ave2_last(void)
+{
+    return g_have_last ? &g_last : 0;
+}
+
+static void ave2_save(const struct jb_ave2_info *info)
+{
+    g_last = *info;
+    g_have_last = 1;
+}
+
 static int ave2_key(io_registry_entry_t e, const char *key,
                     char *out, size_t cap)
 {
@@ -178,9 +193,9 @@ int jb_ave2_probe(struct jb_ave2_info *info)
     memset(info, 0, sizeof *info);
 
     CFMutableDictionaryRef match = IOServiceMatching("AppleAVE2Driver");
-    if (!match) return -2;
+    if (!match) { ave2_save(info); return -2; }
     io_service_t svc = IOServiceGetMatchingService(MACH_PORT_NULL, match);
-    if (!svc) return -3;
+    if (!svc) { ave2_save(info); return -3; }
     info->service_found = 1;
     (void)ave2_read_version(svc, info->version, sizeof info->version);
 
@@ -192,6 +207,7 @@ int jb_ave2_probe(struct jb_ave2_info *info)
         ave2_session(conn, info);
         IOServiceClose(conn);
         IOObjectRelease(svc);
+        ave2_save(info);
         return 0;
     }
 
@@ -205,5 +221,6 @@ int jb_ave2_probe(struct jb_ave2_info *info)
         IOServiceClose(c0);
     }
     IOObjectRelease(svc);
+    ave2_save(info);
     return 0;
 }

@@ -177,6 +177,9 @@ struct jb_ave2_info {
     char     version[16];
 };
 int      jb_ave2_probe(struct jb_ave2_info *info);
+// Last probe result (NULL before the first probe). Lets the launcher show
+// the AppleAVE2 gates on screen instead of stderr only.
+const struct jb_ave2_info *jb_ave2_last(void);
 
 int      jb_uaf_open(void);
 void     jb_uaf_close(void);

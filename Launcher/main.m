@@ -143,6 +143,15 @@ static void phase_chain(NSData *payload)
     struct jb_ctx c;
     memset(&c, 0, sizeof c);
     int rc = jb_stage_kernel(&c);
+    {
+        const struct jb_ave2_info *ai = jb_ave2_last();
+        if (ai)
+            tlog("ave2: svc=%u ver=%s o1=%x o0=%x crt=%x st=%x cfg=%x\n",
+                 (unsigned)ai->service_found, ai->version,
+                 (unsigned)ai->open_type1_kr, (unsigned)ai->open_type0_kr,
+                 (unsigned)ai->create_kr, (unsigned)ai->create_status,
+                 (unsigned)ai->configure_kr);
+    }
     tlog("stage_kernel: %d%s\n", rc, rc == -41 ? " (UAF FILL — см. jb_uaf.c)" : "");
     if (rc) return;
 
