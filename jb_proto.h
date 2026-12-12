@@ -286,7 +286,7 @@ struct jb_aks_info {
     // codes were — `kr ok=2` needs names, not just a count.
     uint32_t okcnt;
     uint32_t othercnt;
-    struct aks_selrec { uint32_t sel; uint32_t kr; uint32_t used; }
+    struct aks_selrec { uint32_t sel; uint32_t kr; uint32_t used; uint64_t scal; }
         okrec[32], other[16];
     uint64_t slide;        // KASLR slide if computed, else 0
     char     handle_hex[40];

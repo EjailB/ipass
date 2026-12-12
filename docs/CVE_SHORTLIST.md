@@ -327,3 +327,16 @@ prints the paste URL as `LOG: <url>`. The user just installs, opens,
 and pastes that one URL back. Nothing else leaves the device; the upload
 is best-effort (on failure the log stays on screen/file as before).
 
+v15/v14 device run finally answered the sweep question: `kr ok=2
+iokit=67 fail=0 other=94 last=e00002c2` — **two selectors answered
+KERN_SUCCESS with a zero handle**, so AKS is not fully walled off. But
+which two, and what the 94 "other" codes were, was not logged. v16 adds:
+
+- `aks: OK sel=N used=M` for every selector that answered KERN_SUCCESS
+  (and how many bytes of output it actually touched — the "used" slot
+  now carries the last byte that differs from the fill, instead of a
+  boolean);
+- `aks: OTH sel=N kr=X used=M` for the first 16 non-iokit non-success
+  codes, so the 94 "other" are named, not a number;
+- real output length in `outsz` for a leaking selector.
+

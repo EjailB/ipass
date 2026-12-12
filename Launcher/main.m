@@ -620,8 +620,9 @@ static void phase_aks(NSData *payload)
          (unsigned)ai.kr_ok, (unsigned)ai.kr_iokit, (unsigned)ai.kr_fail,
          (unsigned)ai.kr_other, (unsigned)ai.kr_last);
     for (uint32_t i = 0; i < ai.okcnt; i++)
-        tlog("aks: OK sel=%u used=%u\n", (unsigned)ai.okrec[i].sel,
-             (unsigned)ai.okrec[i].used);
+        tlog("aks: OK sel=%u used=%u scal=%llx\n", (unsigned)ai.okrec[i].sel,
+             (unsigned)ai.okrec[i].used,
+             (unsigned long long)ai.okrec[i].scal);
     for (uint32_t i = 0; i < ai.othercnt; i++)
         tlog("aks: OTH sel=%u kr=%x used=%u\n",
              (unsigned)ai.other[i].sel, (unsigned)ai.other[i].kr,
