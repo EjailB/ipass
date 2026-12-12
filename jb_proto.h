@@ -154,6 +154,24 @@ void jb_payload_work(struct jb_args *args);
 // without duplicating jb_main's parser.
 uint64_t jb_payload_macho_len(const void *payload, size_t len);
 
+// Full payload layout, including failure diagnostics. The self-test uses
+// this instead of guessing: `reason` says where the parse stopped and
+// `magic`/`ncmds` come straight from the file, so a wrong payload.bin on
+// the device is visible on screen instead of a bare "parse failed".
+struct jb_payload_layout {
+    uint32_t magic;      // first 4 bytes (0xfeedfacf for thin arm64)
+    uint32_t ncmds;
+    uint64_t lo;         // lowest segment vmaddr (PAGEZERO excluded)
+    uint64_t hi;         // highest segment vmaddr+vmsize
+    uint64_t macho_len;  // end of last segment (fileoff+filesize)
+    uint64_t tar_off;    // macho_len if "ustar" sits there, else 0
+    uint64_t tar_len;
+    int32_t  reason;     // 0 ok; -1 short; -2 magic; -3 ncmds;
+                         // -4 truncated; -5 cmdsize; -6 segment; -7 span
+};
+int jb_payload_layout(const void *payload, size_t len,
+                      struct jb_payload_layout *out);
+
 // ---- UAF layer (jb_uaf.c) — CVE-2026-86916 --------------------------
 // FILL: the trigger itself. No public PoC exists (the burrejak22 repo is
 // analysis-only — verified 2026-12-09). How to obtain: BinDiff/Ghidra
@@ -180,6 +198,22 @@ int      jb_ave2_probe(struct jb_ave2_info *info);
 // Last probe result (NULL before the first probe). Lets the launcher show
 // the AppleAVE2 gates on screen instead of stderr only.
 const struct jb_ave2_info *jb_ave2_last(void);
+
+// Minimal IOKit surface map: which user clients a sandboxed sideloaded
+// app can actually open on this build. AppleAVE2 answers NotPermitted
+// (0xe00002e2); this shows whether the wall is AVE2-specific or the
+// sandbox denies the whole IOKit plane. Type 0 only.
+#define JB_IOKIT_MAX 10
+struct jb_iokit_entry {
+    char     name[32];
+    uint32_t found;
+    uint32_t open_kr;
+};
+struct jb_iokit_info {
+    uint32_t count;
+    struct jb_iokit_entry e[JB_IOKIT_MAX];
+};
+int jb_iokit_probe(struct jb_iokit_info *info);
 
 int      jb_uaf_open(void);
 void     jb_uaf_close(void);

@@ -73,6 +73,29 @@ static void ave2_save(const struct jb_ave2_info *info)
     g_have_last = 1;
 }
 
+static int ave2_cfstr(CFTypeRef v, char *out, size_t cap)
+{
+    if (!v || !out || cap < 2) return -1;
+    if (CFGetTypeID(v) == CFStringGetTypeID()) {
+        if (!CFStringGetCString((CFStringRef)v, out, (CFIndex)cap,
+                                kCFStringEncodingUTF8))
+            return -1;
+        return out[0] ? 0 : -1;
+    }
+    if (CFGetTypeID(v) == CFDataGetTypeID()) {
+        CFDataRef d = (CFDataRef)v;
+        CFIndex n = CFDataGetLength(d);
+        if (n <= 0) return -1;
+        if (n > (CFIndex)cap - 1) n = (CFIndex)cap - 1;
+        memcpy(out, CFDataGetBytePtr(d), (size_t)n);
+        out[n] = 0;
+        // kernel strings can arrive NUL-padded; trim trailing NULs
+        while (n > 0 && out[n - 1] == 0) out[--n] = 0;
+        return n > 0 ? 0 : -1;
+    }
+    return -1;
+}
+
 static int ave2_key(io_registry_entry_t e, const char *key,
                     char *out, size_t cap)
 {
@@ -82,12 +105,65 @@ static int ave2_key(io_registry_entry_t e, const char *key,
     CFTypeRef v = IORegistryEntryCreateCFProperty(e, k, kCFAllocatorDefault, 0);
     CFRelease(k);
     if (!v) return -1;
-    int rc = -1;
-    if (CFGetTypeID(v) == CFStringGetTypeID() &&
-        CFStringGetCString((CFStringRef)v, out, (CFIndex)cap,
-                           kCFStringEncodingUTF8))
-        rc = 0;
+    int rc = ave2_cfstr(v, out, cap);
     CFRelease(v);
+    return rc;
+}
+
+// case-insensitive substring, needle already lowercase
+static int ave2_key_has(const char *key, const char *needle)
+{
+    for (const char *s = key; *s; s++) {
+        const char *a = s;
+        const char *b = needle;
+        while (*a && *b) {
+            char c = *a;
+            if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+            if (c != *b) break;
+            a++; b++;
+        }
+        if (!*b) return 1;
+    }
+    return 0;
+}
+
+// Some builds publish the driver version under a driver-specific key
+// instead of CFBundleVersion. Scan property names for *version*, but
+// skip the bookkeeping keys that carry "version" in their name and a
+// meaningless value (CFBundleInfoDictionaryVersion, IOKitDebug, ...).
+static int ave2_scan_props(io_registry_entry_t e, char *out, size_t cap)
+{
+    CFMutableDictionaryRef props = NULL;
+    if (IORegistryEntryCreateCFProperties(e, &props, kCFAllocatorDefault, 0)
+            != KERN_SUCCESS || !props)
+        return -1;
+
+    CFIndex n = CFDictionaryGetCount(props);
+    int rc = -1;
+    if (n > 0) {
+        const void **ks = calloc((size_t)n, sizeof *ks);
+        const void **vs = calloc((size_t)n, sizeof *vs);
+        if (ks && vs) {
+            CFDictionaryGetKeysAndValues(props, ks, vs);
+            for (CFIndex i = 0; i < n; i++) {
+                if (CFGetTypeID(ks[i]) != CFStringGetTypeID()) continue;
+                char key[96];
+                if (!CFStringGetCString((CFStringRef)ks[i], key, sizeof key,
+                                        kCFStringEncodingUTF8))
+                    continue;
+                if (!ave2_key_has(key, "version")) continue;
+                if (ave2_key_has(key, "infodictionary")) continue;
+                if (ave2_key_has(key, "debug")) continue;
+                if (ave2_cfstr((CFTypeRef)vs[i], out, cap) == 0) {
+                    rc = 0;
+                    break;
+                }
+            }
+        }
+        free(ks);
+        free(vs);
+    }
+    CFRelease(props);
     return rc;
 }
 
@@ -98,17 +174,38 @@ static int ave2_key(io_registry_entry_t e, const char *key,
 static int ave2_read_version(io_service_t svc, char *out, size_t cap)
 {
     static const char *keys[] = {
-        "CFBundleVersion", "CFBundleShortVersionString", "Version"
+        "CFBundleVersion", "CFBundleShortVersionString", "Version", "version"
     };
-    io_registry_entry_t cur = svc;
-    int owned = 0;
+    io_registry_entry_t cur;
+    int owned;
 
+    // pass 1: the conventional keys, service node then up to 4 providers
+    cur = svc;
+    owned = 0;
     for (int depth = 0; depth < 4; depth++) {
         for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
             if (ave2_key(cur, keys[i], out, cap) == 0) {
                 if (owned) IOObjectRelease(cur);
                 return 0;
             }
+        }
+        io_registry_entry_t parent = 0;
+        if (IORegistryEntryGetParentEntry(cur, kIOServicePlane, &parent)
+                != KERN_SUCCESS || !parent)
+            break;
+        if (owned) IOObjectRelease(cur);
+        cur = parent;
+        owned = 1;
+    }
+    if (owned) IOObjectRelease(cur);
+
+    // pass 2: property-name scan, same walk
+    cur = svc;
+    owned = 0;
+    for (int depth = 0; depth < 4; depth++) {
+        if (ave2_scan_props(cur, out, cap) == 0) {
+            if (owned) IOObjectRelease(cur);
+            return 0;
         }
         io_registry_entry_t parent = 0;
         if (IORegistryEntryGetParentEntry(cur, kIOServicePlane, &parent)
@@ -222,5 +319,52 @@ int jb_ave2_probe(struct jb_ave2_info *info)
     }
     IOObjectRelease(svc);
     ave2_save(info);
+    return 0;
+}
+
+// ---- sandbox IOKit surface ------------------------------------------
+// AppleAVE2 answers kIOReturnNotPermitted (0xe00002e2) from this app.
+// This list is deliberately short: it answers whether the wall is
+// AVE2-specific (IOSurface opens fine) or the sandbox denies the IOKit
+// plane wholesale. Type 0 only: one wrong-type open per driver is
+// already more risk than a diagnostic needs.
+static const char *const g_iokit_names[] = {
+    "IOSurfaceRoot",
+    "IOAccelerator",
+    "AppleJPEGDriver",
+    "AppleAVD",
+    "AppleH11ANEInterface",
+    "AppleKeyStore",
+    "AppleMobileFileIntegrity",
+};
+
+static void ave2_copy_name(char *dst, size_t cap, const char *src)
+{
+    size_t i = 0;
+    for (; i + 1 < cap && src[i]; i++) dst[i] = src[i];
+    dst[i] = 0;
+}
+
+int jb_iokit_probe(struct jb_iokit_info *info)
+{
+    if (!info) return -1;
+    memset(info, 0, sizeof *info);
+    for (unsigned i = 0;
+         i < sizeof(g_iokit_names) / sizeof(g_iokit_names[0]); i++) {
+        if (info->count >= JB_IOKIT_MAX) break;
+        const char *nm = g_iokit_names[i];
+        CFMutableDictionaryRef m = IOServiceMatching(nm);
+        if (!m) continue;
+        io_service_t svc = IOServiceGetMatchingService(MACH_PORT_NULL, m);
+        if (!svc) continue;
+        struct jb_iokit_entry *e = &info->e[info->count++];
+        ave2_copy_name(e->name, sizeof e->name, nm);
+        e->found = 1;
+        io_connect_t c = 0;
+        kern_return_t kr = IOServiceOpen(svc, mach_task_self(), 0, &c);
+        e->open_kr = (uint32_t)kr;
+        if (kr == KERN_SUCCESS && c) IOServiceClose(c);
+        IOObjectRelease(svc);
+    }
     return 0;
 }

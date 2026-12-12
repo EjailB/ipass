@@ -152,6 +152,13 @@ static void phase_chain(NSData *payload)
                  (unsigned)ai->create_kr, (unsigned)ai->create_status,
                  (unsigned)ai->configure_kr);
     }
+    {
+        struct jb_iokit_info ii;
+        if (jb_iokit_probe(&ii) == 0)
+            for (uint32_t i = 0; i < ii.count; i++)
+                tlog("iok: %-22s found=%u open=%x\n", ii.e[i].name,
+                     (unsigned)ii.e[i].found, (unsigned)ii.e[i].open_kr);
+    }
     tlog("stage_kernel: %d%s\n", rc, rc == -41 ? " (UAF FILL — см. jb_uaf.c)" : "");
     if (rc) return;
 
@@ -214,14 +221,23 @@ static void *selftest_thread(void *arg)
 
 static void phase_selftest(NSData *payload)
 {
-    uint64_t ml = jb_payload_macho_len(payload.bytes, payload.length);
-    if (!ml || ml >= payload.length) {
-        tlog("payload parse failed (macho=%llu len=%lu)\n",
-             (unsigned long long)ml, (unsigned long)payload.length);
+    struct jb_payload_layout lay;
+    int lrc = jb_payload_layout(payload.bytes, payload.length, &lay);
+    if (lrc || !lay.macho_len || lay.macho_len > payload.length) {
+        tlog("payload parse failed (rc=%d magic=%08x ncmds=%u lo=%llx "
+             "hi=%llx mend=%llu len=%lu)\n",
+             lrc, (unsigned)lay.magic, (unsigned)lay.ncmds,
+             (unsigned long long)lay.lo, (unsigned long long)lay.hi,
+             (unsigned long long)lay.macho_len,
+             (unsigned long)payload.length);
         return;
     }
-    tlog("payload macho=%llu tar=%llu\n", (unsigned long long)ml,
-         (unsigned long long)(payload.length - ml));
+    uint64_t ml = lay.macho_len;
+    tlog("payload macho=%llu tar=%llu (magic=%08x ncmds=%u lo=%llx "
+         "hi=%llx)\n", (unsigned long long)ml,
+         (unsigned long long)(payload.length - ml),
+         (unsigned)lay.magic, (unsigned)lay.ncmds,
+         (unsigned long long)lay.lo, (unsigned long long)lay.hi);
 
     memset(&g_st, 0, sizeof g_st);
     g_st.st.magic = JB_MAGIC;

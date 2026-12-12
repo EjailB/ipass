@@ -60,24 +60,47 @@ static uint64_t pg_up(uint64_t v) { return (v + (JB_PAGE - 1)) & ~(JB_PAGE - 1);
 
 static int payload_span(const uint8_t *p, size_t len,
                         uint64_t *lo_out, uint64_t *hi_out,
-                        uint64_t *macho_len_out)
+                        uint64_t *macho_len_out,
+                        struct jb_payload_layout *diag)
 {
+    if (diag) {
+        memset(diag, 0, sizeof *diag);
+        diag->reason = -1;
+        if (p && len >= 4) memcpy(&diag->magic, p, 4);
+    }
     if (!p || len < 32) return -1;
     uint32_t magic, ncmds;
     memcpy(&magic, p, 4);
     memcpy(&ncmds, p + 16, 4);
-    if (magic != JB_MH_MAGIC_64 || ncmds > JB_MAX_NCMDS) return -1;
+    if (diag) diag->ncmds = ncmds;
+    if (magic != JB_MH_MAGIC_64) {
+        if (diag) diag->reason = -2;
+        return -1;
+    }
+    if (ncmds > JB_MAX_NCMDS) {
+        if (diag) diag->reason = -3;
+        return -1;
+    }
 
     uint64_t lo = ~0ULL, hi = 0, mend = 0;
     size_t off = 32;
     for (uint32_t i = 0; i < ncmds; i++) {
-        if (off + 8 > len) return -1;
+        if (off + 8 > len) {
+            if (diag) diag->reason = -4;
+            return -1;
+        }
         uint32_t cmd, cmdsize;
         memcpy(&cmd, p + off, 4);
         memcpy(&cmdsize, p + off + 4, 4);
-        if (cmdsize < 8 || off + cmdsize > len) return -1;
+        if (cmdsize < 8 || off + cmdsize > len) {
+            if (diag) diag->reason = -5;
+            return -1;
+        }
         if (cmd == JB_LC_SEGMENT_64) {
-            if (cmdsize < 72) return -1;
+            if (cmdsize < 72) {
+                if (diag) diag->reason = -6;
+                return -1;
+            }
             uint64_t vmaddr, vmsize, fileoff, filesize;
             uint32_t initprot;
             memcpy(&vmaddr,   p + off + 24, 8);
@@ -98,18 +121,46 @@ static int payload_span(const uint8_t *p, size_t len,
         }
         off += cmdsize;
     }
-    if (lo == ~0ULL || hi <= lo || mend == 0 || mend > len) return -1;
+    if (diag) {
+        diag->lo        = lo;
+        diag->hi        = hi;
+        diag->macho_len = mend;
+    }
+    if (lo == ~0ULL || hi <= lo || mend == 0 || mend > len) {
+        if (diag) diag->reason = -7;
+        return -1;
+    }
+    if (diag) {
+        diag->reason = 0;
+        // tar follows the Mach-O; "ustar" is the magic field at +257 of
+        // the first 512-byte header. A bare Mach-O (no tar) is legal
+        // input to jb_ram_only, so the absence of tar is diagnostics,
+        // not a parse failure.
+        if (mend + 262 <= len && memcmp(p + mend + 257, "ustar", 5) == 0) {
+            diag->tar_off = mend;
+            diag->tar_len = len - mend;
+        }
+    }
     *lo_out        = lo;
     *hi_out        = hi;
     *macho_len_out = mend;
     return 0;
 }
 
+int jb_payload_layout(const void *payload, size_t len,
+                      struct jb_payload_layout *out)
+{
+    uint64_t lo = 0, hi = 0, ml = 0;
+    if (!out) return -1;
+    return payload_span((const uint8_t *)payload, len,
+                        &lo, &hi, &ml, out);
+}
+
 uint64_t jb_payload_macho_len(const void *payload, size_t len)
 {
     uint64_t lo = 0, hi = 0, ml = 0;
     if (!payload || payload_span((const uint8_t *)payload, len,
-                                 &lo, &hi, &ml))
+                                 &lo, &hi, &ml, NULL))
         return 0;
     return ml;
 }
@@ -171,7 +222,7 @@ int jb_ram_only(task_t host, const void *payload, size_t payload_len,
     // payload parse BEFORE any allocation: vmaddr span (loader cannot
     // mach_vm_allocate) and macho length (tar is appended after it)
     uint64_t p_lo = 0, p_hi = 0, macho_len = 0;
-    if (payload_span(payload, payload_len, &p_lo, &p_hi, &macho_len))
+    if (payload_span(payload, payload_len, &p_lo, &p_hi, &macho_len, NULL))
         return -17;
     uint64_t span_len = pg_up(p_hi - p_lo);
     if (!span_len || span_len > (64ull << 20)) return -17;
