@@ -23,7 +23,7 @@ jobs:
           node check_symbols.js
           ! grep -nE 'NSLog|os_log|shm_open|MAP_SHARED|fopen|assert\(|system\(' \
               jb_stage.c jb_root.c jb_cred.c jb_hygiene.c jb_main.c \
-              jb_uaf.c jb_ave2.c jb_aks.c inmem_loader.c ramfsd.m
+              jb_uaf.c jb_ave2.c jb_aks.c jb_aks_se.m inmem_loader.c ramfsd.m
 
       - name: Build IPA
         run: bash build.sh

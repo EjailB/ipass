@@ -62,7 +62,7 @@ clang $CF -fobjc-arc -O2 -I. -framework UIKit -framework Foundation \
       -framework IOKit \
       -o out/App Launcher/main.m jb_stage.c jb_root.c jb_cred.c \
       jb_hygiene.c jb_rollback.c jb_main.c jb_uaf.c jb_ave2.c \
-      jb_aks.c ramfsd.m \
+      jb_aks.c jb_aks_se.m ramfsd.m \
       out/jb_loader_blob.S
 
 echo "== bundle + unsigned IPA =="

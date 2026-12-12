@@ -276,7 +276,14 @@ struct jb_aks_info {
     uint64_t slide;        // KASLR slide if computed, else 0
     char     handle_hex[40];
 };
-int jb_aks_probe(struct jb_aks_info *info);
+// capture gates (jb_aks.c) + SE trigger (jb_aks_se.m)
+void jb_aks_arm(void);
+void jb_aks_disarm(void);
+int  jb_aks_capture_done(void);
+uint32_t jb_aks_cap_conn(void);
+void jb_aks_cap_handle(uint8_t out[16]);
+int  jb_aks_se_trigger(void);
+int  jb_aks_probe(struct jb_aks_info *info);
 
 // ---- hygiene (jb_hygiene.c) -----------------------------------------
 int  jb_status_set(task_t host, mach_vm_address_t status,
